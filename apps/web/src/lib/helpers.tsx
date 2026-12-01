@@ -1,0 +1,76 @@
+import type { FormEvent, ReactNode } from "react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
+
+/** onSubmit helper: prevents navigation and returns the named fields. */
+export const formValues = (e: FormEvent<HTMLFormElement>) => {
+  e.preventDefault();
+  return Object.fromEntries(new FormData(e.currentTarget)) as Record<string, string>;
+};
+
+export const formatDate = (iso: string | null) =>
+  iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
+
+export const initials = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join("") || "?";
+
+export const PageHeader = ({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) => (
+  <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
+    <div className="space-y-1">
+      <h1 className="font-heading text-2xl font-semibold tracking-tight">{title}</h1>
+      {description && <p className="text-sm text-muted-foreground">{description}</p>}
+    </div>
+    {action}
+  </div>
+);
+
+export const Confirm = ({
+  children,
+  title,
+  description,
+  action,
+  onConfirm,
+}: {
+  children: ReactNode;
+  title: string;
+  description: string;
+  action: string;
+  onConfirm: () => void;
+}) => (
+  <AlertDialog>
+    <AlertDialogTrigger asChild>{children}</AlertDialogTrigger>
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle>{title}</AlertDialogTitle>
+        <AlertDialogDescription>{description}</AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel>Cancel</AlertDialogCancel>
+        <AlertDialogAction variant="destructive" onClick={onConfirm}>
+          {action}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
+);
+
+export const ErrorMessage = ({ error }: { error: unknown }) =>
+  error ? (
+    <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+      {error instanceof Error ? error.message : String(error)}
+    </p>
+  ) : null;

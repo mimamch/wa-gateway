@@ -1,0 +1,13 @@
+diff --git a/lib/Utils/validate-connection.js b/lib/Utils/validate-connection.js
+index 6a65a7354be67ac7ab7b2c3c6c0802ce56b08347..01cb9cf13a8dd81b18a6d23cc5b060fd13c80c72 100644
+--- a/lib/Utils/validate-connection.js
++++ b/lib/Utils/validate-connection.js
+@@ -15,7 +15,7 @@ const getUserAgent = (config) => {
+         },
+         platform: config.browser[1].toLocaleLowerCase().includes('android')
+             ? proto.ClientPayload.UserAgent.Platform.ANDROID
+-            : proto.ClientPayload.UserAgent.Platform.WEB,
++            : proto.ClientPayload.UserAgent.Platform.MACOS,
+         releaseChannel: proto.ClientPayload.UserAgent.ReleaseChannel.RELEASE,
+         osVersion: '0.1',
+         device: 'Desktop',

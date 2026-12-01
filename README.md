@@ -1,235 +1,168 @@
-# Headless Multi Session WhatsApp Gateway
+# WA Gateway
 
-A headless multi-session WhatsApp gateway with multi-device support, easy to set up using Docker.
+A self-hosted, multi-session WhatsApp gateway with a web dashboard. Set it up with Docker, create your account in the browser, link your numbers, and send messages over a simple HTTP API.
 
-- Multi-device support
-- Multi-session / multiple phone numbers
-- Send text messages, images, videos, and documents
-- Webhook integration
+- Multi-device, multi-session (many phone numbers on one server)
+- Web dashboard: link numbers by QR code or pairing code, manage users and API keys
+- Team accounts with roles (owner, admin, member)
+- SQLite out of the box, or Postgres
+- Send text, images, videos, documents, audio, stickers and polls
+- Webhooks for incoming messages and session status
 
 📌 Also see: [wa-multi-session](https://github.com/mimamch/wa-multi-session)
 
-💬 Or use Official Whatsapp Business API with [Notizy: AI Customer Service](https://notizy.id?utm_source=gh-wa-gateway)
+💬 Or use the official WhatsApp Business API with [Notizy: AI Customer Service](https://notizy.id?utm_source=gh-wa-gateway)
+
+> ⚠️ This uses the unofficial WhatsApp Web protocol ([Baileys](https://github.com/WhiskeySockets/Baileys)). Sending bulk or unsolicited messages can get your number banned.
 
 ---
 
-## ⚠️ Prerequisites
+## Installation
 
-- Docker & Docker Compose installed
-  👉 [Install Docker](https://docs.docker.com/get-docker/)
+You need Docker with Docker Compose ([install Docker](https://docs.docker.com/get-docker/)).
 
----
-
-## Installation & Running
-
-### 1. Create Application Folder
-
-Create a new folder for your application at `~/app/wa-gateway` and navigate into it:
+### 1. Create a folder
 
 ```bash
-mkdir -p ~/app/wa-gateway
-cd ~/app/wa-gateway
+mkdir -p ~/app/wa-gateway && cd ~/app/wa-gateway
 ```
 
 ### 2. Create `docker-compose.yaml`
 
-Use the `nano` editor to create the file:
-
-```bash
-nano docker-compose.yaml
-```
-
-Paste the following content into the editor to create `docker-compose.yaml`
-
 ```yaml
-# docker-compose.yaml
 services:
   wa-gateway:
     container_name: "wa-gateway"
     restart: unless-stopped
     image: mimamch/wa-gateway:latest
-    volumes:
-      - ./wa_credentials:/app/wa_credentials
-      - ./media:/app/media
     ports:
       - "5001:5001"
+    volumes:
+      - ./data:/app/data
+      - ./media:/app/media
     environment:
-      - KEY=secret # optional, make your own api key
-      - WEBHOOK_BASE_URL= # optional, if you need webhook
-      - REDIS_URL= # optional, if you want store session to redis instead of local files
+      - DATABASE_URL= # optional, Postgres URL (empty = SQLite in ./data)
+      - WEBHOOK_BASE_URL= # optional, see "Webhooks"
 ```
 
-### 3. Start the container
-
-Run the following command in the same directory as your `docker-compose.yaml`:
+### 3. Start it
 
 ```bash
 docker compose up -d
 ```
 
-### 4. Open Browser
+### 4. Open the dashboard
 
-Visit this URL to scan the QR code from your WhatsApp device:
+Go to `http://localhost:5001` (or your server's IP/domain).
 
+1. **Create the owner account.** The first visit asks for a name, email and password.
+2. **Add a session.** Open **Sessions → Add session**, then scan the QR code in WhatsApp → _Linked devices_, or choose _Pairing code_ and enter the code on your phone.
+3. **Create an API key.** Open **API Keys → New key** and copy it. It is shown only once.
+
+### 5. Send your first message
+
+```bash
+curl -X POST http://localhost:5001/message/send-text \
+  -H "key: YOUR_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"session": "SESSION_ID", "to": "628123456789", "text": "Hello"}'
 ```
-http://localhost:5001
-```
 
-> Replace `localhost` with your server's IP or domain if not running locally.
+---
 
-#### - Login to dashboard with API Key that you set in `docker-compose.yaml`
+## Configuration
 
-![alt text](https://github.com/mimamch/wa-gateway/blob/master/readme/auth.png?raw=true)
+| Variable           | Default   | Description                                                                       |
+| ------------------ | --------- | --------------------------------------------------------------------------------- |
+| `PORT`             | `5001`    | HTTP port                                                                         |
+| `DATABASE_URL`     | _(empty)_ | `postgres://user:pass@host:5432/db`. Empty means SQLite at `./data/database.db`   |
+| `DATA_DIR`         | `./data`  | Where the SQLite database lives                                                   |
+| `MEDIA_DIR`        | `./media` | Where media received for webhooks is saved                                        |
+| `WEBHOOK_BASE_URL` | _(empty)_ | Webhook base URL (see below)                                                      |
+| `KEY`              | _(empty)_ | v4-style API key, still accepted alongside dashboard keys                         |
 
-#### - Create your first session
-
-![alt text](https://github.com/mimamch/wa-gateway/blob/master/readme/sessions.png?raw=true)
-
-### 5. Send Your First Message via API
-
-Example to send a text message:
-
-```
-GET
-http://localhost:5001/message/send-text?session=SESSION_ID&to=628123456789&text=Hello
-```
+To use Postgres, add a `postgres` service to your compose file (see [docker-compose.yaml](docker-compose.yaml)) and set `DATABASE_URL`. Tables are created automatically on start.
 
 ---
 
 ## API Reference
 
-All API endpoints remain the same as the NodeJS version. Here's a quick reference:
+Every request needs an API key in the `key` header (or `x-api-key`, or `?key=` query).
 
-### Create New Session
+### Sessions
 
-```bash
-GET /session/start?session=NEW_SESSION_NAME
-```
+| Method   | Endpoint                         | Description                                          |
+| -------- | -------------------------------- | ---------------------------------------------------- |
+| `GET`    | `/session`                       | List sessions and their status                       |
+| `POST`   | `/session/start`                 | Body `{ "session": "NAME" }`. Returns `{ qr }` to scan |
+| `GET`    | `/session/start?session=NAME`    | Same, but returns an HTML page with the QR image     |
+| `GET`    | `/session/:session`              | Session details ([docs](docs/GET_SESSION_DETAIL.md)) |
+| `DELETE` | `/session/:session`              | Log out and delete ([docs](docs/DELETE_SESSION.md))  |
+| `GET`    | `/session/logout?session=NAME`   | Same as delete                                       |
 
-or
+### Messages
 
-```bash
-POST /session/start
-{
-  "session": "NEW_SESSION_NAME"
-}
-```
+All message endpoints take `session`, `to` (phone number like `628123456789`, or a group id) and optional `is_group: true`.
 
-### Send Text Message
+| Endpoint                      | Extra body fields                                                  |
+| ----------------------------- | ------------------------------------------------------------------ |
+| `POST /message/send-text`     | `text`                                                             |
+| `POST /message/send-image`    | `text` (caption), `image_url`                                      |
+| `POST /message/send-video`    | `video_url`, `text` (optional caption)                             |
+| `POST /message/send-document` | `text` (caption), `document_url`, `document_name` (with extension) |
+| `POST /message/send-sticker`  | `image_url`                                                        |
+| `POST /message/send-audio`    | `audio_url`, `as_voice_note` (optional boolean)                    |
+| `POST /message/send-poll`     | `name`, `options` (2 to 12 strings), `selectable_count` (optional) |
 
-```bash
-POST /message/send-text
-```
+### Profile
 
-Body fields:
-
-| Field    | Type    | Required | Description                             |
-| -------- | ------- | -------- | --------------------------------------- |
-| session  | string  | Yes      | The session name you created            |
-| to       | string  | Yes      | Target phone number (e.g. 628123456789) |
-| text     | string  | Yes      | The text message                        |
-| is_group | boolean | No       | True if target is a group               |
-
-### Send Image
-
-```bash
-POST /message/send-image
-```
-
-Body includes all of the above plus `image_url`.
-
-### Send Document
-
-```bash
-POST /message/send-document
-```
-
-Body includes:
-
-- `document_url`
-- `document_name`
-
-### Send Video
-
-```bash
-POST /message/send-video
-```
-
-Body fields:
-
-| Field     | Type    | Required | Description                             |
-| --------- | ------- | -------- | --------------------------------------- |
-| session   | string  | Yes      | The session name you created            |
-| to        | string  | Yes      | Target phone number (e.g. 628123456789) |
-| text      | string  | No       | Caption for the video (optional)        |
-| video_url | string  | Yes      | URL of the video file                   |
-| is_group  | boolean | No       | True if target is a group               |
-
-### Delete Session
-
-```bash
-GET /session/logout?session=SESSION_NAME
-```
+`POST /profile` with `{ "session": "NAME", "target": "628123456789@s.whatsapp.net" }` returns the profile picture URL and status.
 
 ---
 
-## Webhook Setup
+## Webhooks
 
-To receive real-time events, set your webhook URL using the environment variable:
+Set `WEBHOOK_BASE_URL` (for example `https://yourdomain.com/webhook`) and the gateway will POST:
 
-```env
-WEBHOOK_BASE_URL="http://yourdomain.com/webhook"
-```
+- `{WEBHOOK_BASE_URL}/session`: `{ "session": "NAME", "status": "connecting" | "connected" | "disconnected" }`
+- `{WEBHOOK_BASE_URL}/message`: `{ "session", "from", "from_alt", "message", "media": { "image", "video", "document", "audio" } }`
 
-Example webhook endpoints:
+`from` can be a `…@lid` id on newer WhatsApp accounts. When it is, `from_alt` carries the phone-number JID if WhatsApp provides it.
 
-- Session: `POST /webhook/session`
-- Message: `POST /webhook/message`
-
----
-
-## Storage Adapter
-
-By default, sessions are stored using SQLite. To use Redis instead, set `REDIS_URL` in your environment (for example, in your `.env` file):
-
-```env
-REDIS_URL="redis://default:password@host:6379"
-```
-
-If `REDIS_URL` is not set, the app will fall back to SQLite automatically.
-
----
-
-## Access Media Files
-
-Media files are stored inside the `./media` directory in the container. You can access them via:
-
-```
-http://localhost:5001/media/FILE_NAME
-```
+Media files are saved to `./media` and served at `http://localhost:5001/media/FILE_NAME`.
 
 ---
 
 ## Upgrading
 
-To update to the latest version:
-
 ```bash
 cd ~/app/wa-gateway
 docker compose pull
-docker compose down
 docker compose up -d
 ```
 
-## Documentation
+### From v4
 
-For full documentation, examples, and guides, visit:
-👉 [https://github.com/mimamch/wa-gateway](https://github.com/mimamch/wa-gateway)
+- Add the `./data` volume. To keep your linked numbers, also keep the `./wa_credentials:/app/wa_credentials` volume for the first start: v4 sessions are imported automatically. Sessions stored in Redis (`REDIS_URL`) are not imported and must be linked again.
+- The dashboard now uses accounts. On first visit you create the owner account.
+- **The API always requires a key now.** In v4 an empty `KEY` left the API open. Set `KEY` or create a key in the dashboard.
+- Webhook payloads gained `from_alt`. Document webhooks now include the file extension in `media.document`.
 
 ---
 
-Let me know if you need configuration examples with environment variables (like webhook setup) or a multi-service deployment!
+## Development
+
+Requires Node.js 24+ and pnpm.
+
+```bash
+pnpm install
+pnpm dev       # API on :5001, dashboard with hot reload on http://localhost:5173
+pnpm test      # unit tests
+pnpm typecheck
+```
+
+The repo is a pnpm monorepo: [apps/server](apps/server) (Hono + Baileys + Kysely, run directly by Node, no build step) and [apps/web](apps/web) (React + Vite dashboard, served by the server in production). The dashboard uses [shadcn/ui](https://ui.shadcn.com); add components with `pnpm dlx shadcn@latest add <name>` inside `apps/web`.
 
 ## Need Help?
 
-Get in touch with me in person via email 📧 [mimamch28@gmail.com](mailto:mimamch28@gmail.com)
+Get in touch with me via email 📧 [mimamch28@gmail.com](mailto:mimamch28@gmail.com)

@@ -1,5 +1,8 @@
-.env
-node_modules
-dist
+**/node_modules
+**/dist
+**/data
+wa_credentials
 media/*
 !media/.gitkeep
+.env
+.git

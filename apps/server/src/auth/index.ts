@@ -1,0 +1,85 @@
+import type { Context } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { createMiddleware } from "hono/factory";
+import { HTTPException } from "hono/http-exception";
+import { db, now, type DB } from "../db/index.ts";
+import { env } from "../env.ts";
+import { randomToken, sha256 } from "./crypto.ts";
+
+export type User = Omit<DB["users"], "password_hash">;
+export type AuthEnv = { Variables: { user: User } };
+
+const COOKIE = "wag_session";
+const SESSION_DAYS = 30;
+const userColumns = ["users.id", "email", "name", "role", "created_at"] as const;
+
+export const startLoginSession = async (c: Context, userId: string) => {
+  const token = randomToken();
+  const expires = new Date(Date.now() + SESSION_DAYS * 864e5);
+  await db
+    .insertInto("auth_sessions")
+    .values({ id: sha256(token), user_id: userId, expires_at: expires.toISOString() })
+    .execute();
+  setCookie(c, COOKIE, token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    secure: new URL(c.req.url).protocol === "https:",
+    path: "/",
+    expires,
+  });
+};
+
+export const endLoginSession = async (c: Context) => {
+  const token = getCookie(c, COOKIE);
+  if (token) await db.deleteFrom("auth_sessions").where("id", "=", sha256(token)).execute();
+  deleteCookie(c, COOKIE, { path: "/" });
+};
+
+export const getCurrentUser = async (c: Context): Promise<User | undefined> => {
+  const token = getCookie(c, COOKIE);
+  if (!token) return;
+  return db
+    .selectFrom("auth_sessions")
+    .innerJoin("users", "users.id", "auth_sessions.user_id")
+    .select(userColumns)
+    .where("auth_sessions.id", "=", sha256(token))
+    .where("expires_at", ">", now())
+    .executeTakeFirst();
+};
+
+export const requireUser = createMiddleware<AuthEnv>(async (c, next) => {
+  const user = await getCurrentUser(c);
+  if (!user) throw new HTTPException(401, { message: "Unauthorized" });
+  c.set("user", user);
+  await next();
+});
+
+export const requireAdmin = createMiddleware<AuthEnv>(async (c, next) => {
+  if (c.get("user").role === "member") throw new HTTPException(403, { message: "Forbidden" });
+  await next();
+});
+
+/** API auth: v4 `key` header/query, or `x-api-key`. Accepts env KEY or a dashboard-created key. */
+export const requireApiKey = createMiddleware(async (c, next) => {
+  const key = c.req.header("key") || c.req.header("x-api-key") || c.req.query("key");
+  if (!key || !(await isValidApiKey(key))) {
+    throw new HTTPException(401, { message: "Unauthorized" });
+  }
+  await next();
+});
+
+const isValidApiKey = async (key: string) => {
+  if (env.KEY && sha256(key) === sha256(env.KEY)) return true;
+  const row = await db
+    .updateTable("api_keys")
+    .set({ last_used_at: now() })
+    .where("key_hash", "=", sha256(key))
+    .returning("id")
+    .executeTakeFirst();
+  return Boolean(row);
+};
+
+export const createApiKey = () => {
+  const key = `wag_${randomToken(24)}`;
+  return { key, key_hash: sha256(key), key_hint: `${key.slice(0, 8)}…${key.slice(-4)}` };
+};

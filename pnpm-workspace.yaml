@@ -1,9 +1,13 @@
-ignoredBuiltDependencies:
-  - '@parcel/watcher'
-  - baileys
-  - esbuild
-  - protobufjs
-  - sharp
+packages:
+  - apps/*
 
-onlyBuiltDependencies:
-  - sqlite3
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
+  baileys: false
+  protobufjs: false
+
+# WhatsApp rejects the WEB platform Baileys rc14 sends (HTTP 405 before QR); advertise MACOS instead.
+# Drop this patch once an upstream Baileys release fixes it.
+patchedDependencies:
+  baileys@7.0.0-rc14: patches/baileys@7.0.0-rc14.patch

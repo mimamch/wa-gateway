@@ -1,0 +1,28 @@
+import { fileURLToPath } from "node:url";
+import { z } from "zod";
+
+const emptyAsUndefined = (v: unknown) => (v === "" ? undefined : v);
+
+export const env = z
+  .object({
+    NODE_ENV: z.enum(["development", "production"]).default("development"),
+    PORT: z.coerce.number().default(5001),
+    /** SQLite file + other local state. */
+    DATA_DIR: z.string().default("./data"),
+    /** postgres://user:pass@host:5432/db — leave empty to use SQLite in DATA_DIR. */
+    DATABASE_URL: z.preprocess(emptyAsUndefined, z.string().optional()),
+    /** Incoming media saved for webhooks, served at /media/*. */
+    MEDIA_DIR: z.string().default("./media"),
+    /** v4 API key. Still accepted alongside keys created in the dashboard. */
+    KEY: z.string().default(""),
+    /** v4 global webhook: POSTs to {WEBHOOK_BASE_URL}/message and /session. */
+    WEBHOOK_BASE_URL: z.preprocess(emptyAsUndefined, z.string().url().optional()),
+    /** Built dashboard (apps/web/dist). */
+    WEB_DIST: z
+      .string()
+      .default(fileURLToPath(new URL("../../web/dist", import.meta.url))),
+    /** Set by `pnpm dev`: browser visits are redirected to the Vite dev server (hot reload). */
+    WEB_DEV_URL: z.preprocess(emptyAsUndefined, z.string().url().optional()),
+    BAILEYS_LOG_LEVEL: z.string().default("silent"),
+  })
+  .parse(process.env);
