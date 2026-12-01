@@ -1,5 +1,17 @@
 # Changelog
 
+## [5.1.0](https://github.com/mimamch/wa-gateway/compare/v5.0.1...v5.1.0) (2026-12-01)
+
+
+### Features
+
+* **api:** add validation for WhatsApp recipients and improve error handling ([1336e52](https://github.com/mimamch/wa-gateway/commit/1336e529b23df96b2226ab2d5f00d4cdfeefce33))
+
+
+### Bug Fixes
+
+* **sessions:** ensure proper layout and accessibility for session cards ([8612117](https://github.com/mimamch/wa-gateway/commit/86121172d3ef376217ab60babab7be61e8cda237))
+
 ## [5.0.1](https://github.com/mimamch/wa-gateway/compare/wa-gateway-v5.0.0...wa-gateway-v5.0.1) (2026-12-01)
 
 
