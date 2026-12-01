@@ -1,6 +1,9 @@
 node_modules/
 wa_credentials/
+data/
 .env
 media/*
 !media/.gitkeep
 dist/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

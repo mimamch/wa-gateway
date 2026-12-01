@@ -4,10 +4,24 @@ services:
     container_name: "wa-gateway"
     restart: unless-stopped
     image: mimamch/wa-gateway:latest
-    volumes:
-      - ./wa_credentials:/app/wa_credentials
-      - ./media:/app/media
     ports:
       - "5001:5001"
+    volumes:
+      - ./data:/app/data # database (SQLite) + app state
+      - ./media:/app/media # media received via webhook
+      # - ./wa_credentials:/app/wa_credentials # upgrading from v4: sessions are imported on first start
     environment:
-      - KEY= # make your own api key (optional)
+      - DATABASE_URL= # optional, e.g. postgres://wa:wa@postgres:5432/wa (empty = SQLite in ./data)
+      - WEBHOOK_BASE_URL= # optional, receives POST {url}/message and {url}/session
+      - KEY= # optional, v4-style API key; prefer keys created in the dashboard
+
+  # Optional: use Postgres instead of SQLite (set DATABASE_URL above)
+  # postgres:
+  #   image: postgres:16-alpine
+  #   restart: unless-stopped
+  #   environment:
+  #     - POSTGRES_USER=wa
+  #     - POSTGRES_PASSWORD=wa
+  #     - POSTGRES_DB=wa
+  #   volumes:
+  #     - ./postgres:/var/lib/postgresql/data
