@@ -38,18 +38,16 @@ mkdir -p ~/app/wa-gateway && cd ~/app/wa-gateway
 ```yaml
 services:
   wa-gateway:
-    container_name: "wa-gateway"
-    restart: unless-stopped
     image: mimamch/wa-gateway:latest
+    restart: unless-stopped
     ports:
       - "5001:5001"
     volumes:
       - ./data:/app/data
       - ./media:/app/media
-    environment:
-      - DATABASE_URL= # optional, Postgres URL (empty = SQLite in ./data)
-      - WEBHOOK_BASE_URL= # optional, see "Webhooks"
 ```
+
+Optional settings (Postgres, history sync, …) are listed under [Configuration](#configuration).
 
 ### 3. Start it
 
