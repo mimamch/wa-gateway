@@ -113,19 +113,24 @@ export const SessionsPage = () => {
           {list.map((s) => (
             <Card key={s.id}>
               <CardHeader>
-                <div className="flex items-start justify-between gap-3">
+                {/* min-w-0: CardHeader is a grid, and grid items won't shrink below their content without it */}
+                <div className="flex min-w-0 items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3">
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
                       <Smartphone className="size-5" />
                     </span>
                     <div className="min-w-0">
-                      <CardTitle className="truncate font-mono text-sm">{s.id}</CardTitle>
+                      <CardTitle className="truncate font-mono text-sm" title={s.id}>
+                        {s.id}
+                      </CardTitle>
                       <CardDescription className="truncate">
                         {s.user ? `+${s.user.phoneNumber}` : "Not linked yet"}
                       </CardDescription>
                     </div>
                   </div>
-                  <StatusBadge status={s.status} />
+                  <span className="shrink-0">
+                    <StatusBadge status={s.status} />
+                  </span>
                 </div>
               </CardHeader>
               <CardContent className="text-sm text-muted-foreground">
