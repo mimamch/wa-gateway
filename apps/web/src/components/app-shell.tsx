@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronsUpDown,
   KeyRound,
+  Webhook,
   LogOut,
   Monitor,
   Moon,
@@ -55,6 +56,7 @@ export type Me = {
 const nav = [
   { to: "/sessions", label: "Sessions", icon: Smartphone, adminOnly: false },
   { to: "/api-keys", label: "API Keys", icon: KeyRound, adminOnly: true },
+  { to: "/webhooks", label: "Webhooks", icon: Webhook, adminOnly: true },
   { to: "/users", label: "Users", icon: Users, adminOnly: true },
 ];
 

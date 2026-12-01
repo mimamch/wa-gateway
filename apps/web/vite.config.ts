@@ -10,8 +10,9 @@ export default defineConfig({
   build: { chunkSizeWarningLimit: 1000 },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: {
-    proxy: Object.fromEntries(
-      ["/rest", "/session", "/message", "/profile", "/media", "/health"].map((p) => [p, server]),
-    ),
+    // Whole path segments only: a bare "/session" prefix would also swallow the dashboard's /sessions page.
+    proxy: {
+      "^/(rest|session|message|profile|media|health|docs|openapi\\.json)(/|\\?|$)": server,
+    },
   },
 });

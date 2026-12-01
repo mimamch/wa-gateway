@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Copy, KeyRound, Plus, TriangleAlert } from "lucide-react";
+import { BookOpen, Check, Copy, KeyRound, Plus, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, call } from "@/api";
@@ -38,9 +38,16 @@ export const ApiKeysPage = () => {
           </>
         }
         action={
-          <Button onClick={() => setOpen(true)}>
-            <Plus /> New key
-          </Button>
+          <div className="flex gap-2">
+            <Button variant="outline" asChild>
+              <a href="/docs" target="_blank" rel="noreferrer">
+                <BookOpen /> API docs
+              </a>
+            </Button>
+            <Button onClick={() => setOpen(true)}>
+              <Plus /> New key
+            </Button>
+          </div>
         }
       />
       <ErrorMessage error={keys.error} />

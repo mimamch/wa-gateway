@@ -14,7 +14,7 @@ import {
   startSession,
   waitForQr,
 } from "../whatsapp/manager.ts";
-import { validate } from "./validate.ts";
+import { httpUrl, validate } from "./validate.ts";
 
 const sessionInfo = (id: string) => {
   const s = getSession(id);
@@ -26,9 +26,52 @@ const sessionInfo = (id: string) => {
   };
 };
 
+/* ---------------------------------- schemas --------------------------------- */
+
+// Shared by the validators below and the OpenAPI document (routes/openapi.ts).
+const session = z.string().min(1).describe("Session ID, as created in the dashboard or via /session/start");
+const base = z.object({
+  session,
+  to: z.string().describe("Phone number with country code (628123456789), group id, or a full JID"),
+  is_group: z.boolean().optional().describe("Set true when `to` is a group id"),
+});
+const withText = base.extend({ text: z.string().describe("Message text / caption") });
+
+export const schemas = {
+  session: z.object({ session }),
+  sendText: withText,
+  sendImage: withText.extend({ image_url: httpUrl.describe("Public URL of the image") }),
+  sendDocument: withText.extend({
+    document_url: httpUrl.describe("Public URL of the file"),
+    document_name: z.string().describe("File name shown to the recipient, with extension (invoice.pdf)"),
+  }),
+  sendVideo: base.extend({
+    text: z.string().optional().describe("Optional caption"),
+    video_url: httpUrl.describe("Public URL of the video (mp4)"),
+  }),
+  sendSticker: base.extend({ image_url: httpUrl.describe("Public URL of a webp/png image") }),
+  sendAudio: base.extend({
+    audio_url: httpUrl.describe("Public URL of the audio file"),
+    as_voice_note: z.boolean().optional().describe("Send as a voice note (push-to-talk)"),
+  }),
+  sendPoll: base.extend({
+    name: z.string().describe("Poll question"),
+    options: z.array(z.string()).min(2).max(12).describe("2 to 12 answer options"),
+    selectable_count: z.number().int().min(1).optional().describe("How many options a voter may pick (default 1)"),
+  }),
+  profile: z.object({
+    session,
+    target: z
+      .string()
+      .refine((v) => v.includes("@s.whatsapp.net") || v.includes("@g.us"), {
+        message: "target must contain '@s.whatsapp.net' or '@g.us'",
+      })
+      .describe("Full JID, e.g. 628123456789@s.whatsapp.net or 1203630…@g.us"),
+  }),
+};
+
 /* ---------------------------------- /session --------------------------------- */
 
-const sessionSchema = z.object({ session: z.string().min(1) });
 
 const start = async (session: string) => {
   const s = await startSession(session);
@@ -38,11 +81,11 @@ const start = async (session: string) => {
 export const sessionApi = new Hono()
   .use(requireApiKey)
   .get("/", (c) => c.json({ data: listSessions().map((s) => sessionInfo(s.id)) }))
-  .post("/start", validate("json", sessionSchema), async (c) => {
+  .post("/start", validate("json", schemas.session), async (c) => {
     const qr = await start(c.req.valid("json").session);
     return qr ? c.json({ qr }) : c.json({ data: { message: "Connected" } });
   })
-  .get("/start", validate("query", sessionSchema), async (c) => {
+  .get("/start", validate("query", schemas.session), async (c) => {
     const qr = await start(c.req.valid("query").session);
     if (!qr) return c.json({ data: { message: "Connected" } });
     return c.html(`<img src="${await QRCode.toDataURL(qr)}" alt="QR code" />`);
@@ -80,12 +123,6 @@ export const sessionApi = new Hono()
 
 /* ---------------------------------- /message --------------------------------- */
 
-const base = z.object({
-  session: z.string(),
-  to: z.string(),
-  is_group: z.boolean().optional(),
-});
-const withText = base.extend({ text: z.string() });
 
 const send = async (
   p: z.infer<typeof base>,
@@ -124,22 +161,22 @@ const mimeByExt: Record<string, string> = {
 
 export const messageApi = new Hono()
   .use(requireApiKey)
-  .post("/send-text", validate("json", withText), async (c) => {
+  .post("/send-text", validate("json", schemas.sendText), async (c) => {
     const p = c.req.valid("json");
     return c.json({ data: await send(p, { text: p.text }, p.text) });
   })
   /** @deprecated use POST /message/send-text */
-  .get("/send-text", validate("query", withText.omit({ is_group: true })), async (c) => {
+  .get("/send-text", validate("query", schemas.sendText.omit({ is_group: true })), async (c) => {
     const p = c.req.valid("query");
     return c.json({ data: await send(p, { text: p.text }) });
   })
-  .post("/send-image", validate("json", withText.extend({ image_url: z.string() })), async (c) => {
+  .post("/send-image", validate("json", schemas.sendImage), async (c) => {
     const p = c.req.valid("json");
     return c.json({ data: await send(p, { image: { url: p.image_url }, caption: p.text }, p.text) });
   })
   .post(
     "/send-document",
-    validate("json", withText.extend({ document_url: z.string(), document_name: z.string() })),
+    validate("json", schemas.sendDocument),
     async (c) => {
       const p = c.req.valid("json");
       const ext = p.document_name.includes(".") ? p.document_name.split(".").pop()!.toLowerCase() : "";
@@ -156,7 +193,7 @@ export const messageApi = new Hono()
   )
   .post(
     "/send-video",
-    validate("json", base.extend({ text: z.string().optional(), video_url: z.string() })),
+    validate("json", schemas.sendVideo),
     async (c) => {
       const p = c.req.valid("json");
       return c.json({
@@ -164,13 +201,13 @@ export const messageApi = new Hono()
       });
     },
   )
-  .post("/send-sticker", validate("json", base.extend({ image_url: z.string() })), async (c) => {
+  .post("/send-sticker", validate("json", schemas.sendSticker), async (c) => {
     const p = c.req.valid("json");
     return c.json({ data: await send(p, { sticker: { url: p.image_url } }) });
   })
   .post(
     "/send-audio",
-    validate("json", base.extend({ audio_url: z.string(), as_voice_note: z.boolean().optional() })),
+    validate("json", schemas.sendAudio),
     async (c) => {
       const p = c.req.valid("json");
       return c.json({ data: await send(p, { audio: { url: p.audio_url }, ptt: p.as_voice_note ?? false }) });
@@ -178,14 +215,7 @@ export const messageApi = new Hono()
   )
   .post(
     "/send-poll",
-    validate(
-      "json",
-      base.extend({
-        name: z.string(),
-        options: z.array(z.string()).min(2).max(12),
-        selectable_count: z.number().int().min(1).optional(),
-      }),
-    ),
+    validate("json", schemas.sendPoll),
     async (c) => {
       const p = c.req.valid("json");
       return c.json({
@@ -200,15 +230,7 @@ export const messageApi = new Hono()
 
 export const profileApi = new Hono().use(requireApiKey).post(
   "/",
-  validate(
-    "json",
-    z.object({
-      session: z.string(),
-      target: z.string().refine((v) => v.includes("@s.whatsapp.net") || v.includes("@g.us"), {
-        message: "target must contain '@s.whatsapp.net' or '@g.us'",
-      }),
-    }),
-  ),
+  validate("json", schemas.profile),
   async (c) => {
     const { session, target } = c.req.valid("json");
     const sock = getConnectedSocket(session);

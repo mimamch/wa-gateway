@@ -5,6 +5,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
   type WAMessage,
+  type WAMessageKey,
   type WASocket,
 } from "baileys";
 import { HTTPException } from "hono/http-exception";
@@ -25,9 +26,14 @@ export type LiveSession = {
   retries: number;
 };
 
+export type ReceiptStatus = "error" | "pending" | "server" | "delivered" | "read" | "played";
+// index = proto.WebMessageInfo.Status (ERROR, PENDING, SERVER_ACK, DELIVERY_ACK, READ, PLAYED)
+const receiptStatus: ReceiptStatus[] = ["error", "pending", "server", "delivered", "read", "played"];
+
 type Events = {
   status: [sessionId: string, status: SessionStatus];
   message: [sessionId: string, message: WAMessage];
+  receipt: [sessionId: string, key: WAMessageKey, status: ReceiptStatus];
 };
 
 /** Webhooks (and later SSE/logging) subscribe here. */
@@ -116,11 +122,15 @@ const connect = async (id: string, phoneNumber?: string) => {
       }, delay);
     }
 
+    // "notify" = new messages (incl. ones sent from the phone); "append" + fromMe = sent through this gateway
     const upsert = events["messages.upsert"];
-    if (upsert?.type === "notify") {
-      for (const message of upsert.messages) {
-        if (!message.message?.protocolMessage) waEvents.emit("message", id, message);
-      }
+    for (const message of upsert?.messages ?? []) {
+      if (message.message?.protocolMessage) continue;
+      if (upsert!.type === "notify" || message.key.fromMe) waEvents.emit("message", id, message);
+    }
+
+    for (const { key, update: u } of events["messages.update"] ?? []) {
+      if (u.status != null) waEvents.emit("receipt", id, key, receiptStatus[u.status] ?? "error");
     }
   });
 };

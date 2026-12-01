@@ -10,6 +10,7 @@ import { importV4Credentials } from "./db/import-v4.ts";
 import { dialectName, migrate } from "./db/index.ts";
 import { env } from "./env.ts";
 import { messageApi, profileApi, sessionApi } from "./routes/api.ts";
+import { docsRoutes } from "./routes/openapi.ts";
 import { rest } from "./routes/rest.ts";
 import { registerWebhooks } from "./webhook.ts";
 import { loadSessions } from "./whatsapp/manager.ts";
@@ -27,6 +28,7 @@ const app = new Hono()
   // CORS for the public API only; the dashboard API is same-origin + cookie.
   .use((c, next) => (c.req.path.startsWith("/rest/") ? next() : apiCors(c, next)))
   .get("/health", (c) => c.json({ status: "ok" }))
+  .route("/", docsRoutes)
   .route("/rest", rest)
   .route("/session", sessionApi)
   .route("/message", messageApi)

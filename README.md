@@ -89,6 +89,8 @@ To use Postgres, add a `postgres` service to your compose file (see [docker-comp
 
 Every request needs an API key in the `key` header (or `x-api-key`, or `?key=` query).
 
+Interactive docs with every field and example are served by the gateway at **`/docs`** (OpenAPI document at `/openapi.json`).
+
 ### Sessions
 
 | Method   | Endpoint                         | Description                                          |
@@ -102,7 +104,7 @@ Every request needs an API key in the `key` header (or `x-api-key`, or `?key=` q
 
 ### Messages
 
-All message endpoints take `session`, `to` (phone number like `628123456789`, or a group id) and optional `is_group: true`.
+All message endpoints take `session`, `to` (phone number like `628123456789`, or a group id) and optional `is_group: true`. Media URLs must be public `http(s)` URLs.
 
 | Endpoint                      | Extra body fields                                                  |
 | ----------------------------- | ------------------------------------------------------------------ |
@@ -122,14 +124,35 @@ All message endpoints take `session`, `to` (phone number like `628123456789`, or
 
 ## Webhooks
 
-Set `WEBHOOK_BASE_URL` (for example `https://yourdomain.com/webhook`) and the gateway will POST:
+Add webhooks in the dashboard under **Webhooks**. Each one has a URL, a session (or all sessions) and the events it wants:
 
-- `{WEBHOOK_BASE_URL}/session`: `{ "session": "NAME", "status": "connecting" | "connected" | "disconnected" }`
-- `{WEBHOOK_BASE_URL}/message`: `{ "session", "from", "from_alt", "message", "media": { "image", "video", "document", "audio" } }`
+| Event              | When                                                  |
+| ------------------ | ----------------------------------------------------- |
+| `message.received` | A message arrives (media is downloaded and linked)    |
+| `message.sent`     | A message is sent from the API or from the phone      |
+| `message.status`   | A sent message is delivered / read                    |
+| `session.status`   | A session is connecting, connected or disconnected    |
 
-`from` can be a `…@lid` id on newer WhatsApp accounts. When it is, `from_alt` carries the phone-number JID if WhatsApp provides it.
+Every delivery is a JSON `POST`:
 
-Media files are saved to `./media` and served at `http://localhost:5001/media/FILE_NAME`.
+```json
+{
+  "event": "message.received",
+  "session": "sales-team",
+  "timestamp": "2026-12-01T10:21:00.000Z",
+  "data": { "id": "3EB0…", "chat": "628123456789@s.whatsapp.net", "from": "628123456789@s.whatsapp.net", "type": "text", "text": "Halo", "media": null }
+}
+```
+
+- **Verify it**: `x-wag-signature` is `sha256=` + HMAC-SHA256 of the raw body with the webhook's signing secret (shown in the dashboard).
+- **Retries**: reply with a 2xx within 10 seconds. Otherwise the delivery is retried after 10s, 30s, 2m, 10m and 30m.
+- **Delivery log**: the last 7 days of deliveries, with payload and response, are visible in the dashboard and can be resent.
+
+`from`/`chat` can be a `…@lid` id on newer WhatsApp accounts. When it is, `from_alt`/`chat_alt` carry the phone-number JID if WhatsApp provides it. Media files are saved to `./media` and served at `/media/FILE_NAME`.
+
+### Legacy webhook (v4)
+
+`WEBHOOK_BASE_URL` still works: the gateway POSTs `{ "session", "status" }` to `{WEBHOOK_BASE_URL}/session` and `{ "session", "from", "from_alt", "message", "media": { "image", "video", "document", "audio" } }` to `{WEBHOOK_BASE_URL}/message`, without retries.
 
 ---
 
@@ -146,7 +169,8 @@ docker compose up -d
 - Add the `./data` volume. To keep your linked numbers, also keep the `./wa_credentials:/app/wa_credentials` volume for the first start: v4 sessions are imported automatically. Sessions stored in Redis (`REDIS_URL`) are not imported and must be linked again.
 - The dashboard now uses accounts. On first visit you create the owner account.
 - **The API always requires a key now.** In v4 an empty `KEY` left the API open. Set `KEY` or create a key in the dashboard.
-- Webhook payloads gained `from_alt`. Document webhooks now include the file extension in `media.document`.
+- Legacy webhook payloads gained `from_alt`. Document webhooks now include the file extension in `media.document`.
+- Media URLs (`image_url`, `document_url`, …) must be `http(s)` URLs. Local file paths are rejected, since they let API callers read files from the server.
 
 ---
 

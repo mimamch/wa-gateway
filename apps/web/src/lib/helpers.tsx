@@ -20,6 +20,15 @@ export const formValues = (e: FormEvent<HTMLFormElement>) => {
 export const formatDate = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }) : "Never";
 
+const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+/** "3 minutes ago" / "in 10 seconds" */
+export const timeAgo = (iso: string) => {
+  const s = (new Date(iso).getTime() - Date.now()) / 1000;
+  const [value, unit] =
+    Math.abs(s) < 60 ? [s, "second"] : Math.abs(s) < 3600 ? [s / 60, "minute"] : Math.abs(s) < 86400 ? [s / 3600, "hour"] : [s / 86400, "day"];
+  return rtf.format(Math.round(value), unit as Intl.RelativeTimeFormatUnit);
+};
+
 export const initials = (name: string) =>
   name
     .split(/\s+/)

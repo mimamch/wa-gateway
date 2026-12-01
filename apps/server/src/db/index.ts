@@ -30,6 +30,30 @@ export interface DB {
   };
   wa_sessions: { id: string; created_at: string };
   wa_auth: { session_id: string; id: string; category: string; value: string };
+  webhooks: {
+    id: string;
+    session_id: string | null;
+    url: string;
+    events: string;
+    secret: string;
+    enabled: number;
+    created_at: string;
+  };
+  webhook_deliveries: {
+    id: string;
+    webhook_id: string;
+    event: string;
+    payload: string;
+    status: "pending" | "success" | "failed";
+    attempts: number;
+    next_attempt_at: string | null;
+    response_status: number | null;
+    response_body: string | null;
+    error: string | null;
+    duration_ms: number | null;
+    created_at: string;
+    updated_at: string;
+  };
 }
 
 const openSqlite = () => {

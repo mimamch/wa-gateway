@@ -11,6 +11,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/index.css";
 import { AccountPage } from "@/pages/account";
 import { ApiKeysPage } from "@/pages/api-keys";
+import { WebhooksPage } from "@/pages/webhooks";
 import { LoginPage, SetupPage } from "@/pages/auth";
 import { SessionsPage } from "@/pages/sessions";
 import { UsersPage } from "@/pages/users";
@@ -43,6 +44,7 @@ const App = () => {
       <Routes>
         <Route path="/sessions" element={<SessionsPage />} />
         {isAdmin && <Route path="/api-keys" element={<ApiKeysPage />} />}
+        {isAdmin && <Route path="/webhooks" element={<WebhooksPage />} />}
         {isAdmin && <Route path="/users" element={<UsersPage me={data.user} />} />}
         <Route path="/account" element={<AccountPage user={data.user} />} />
         <Route path="*" element={<Navigate to="/sessions" replace />} />

@@ -18,6 +18,7 @@ import {
 import { db, now } from "../db/index.ts";
 import { deleteSession, getSession, listSessions, startSession, type LiveSession } from "../whatsapp/manager.ts";
 import { validate } from "./validate.ts";
+import { webhooksRest } from "./webhooks.ts";
 
 const email = z.string().trim().toLowerCase().email();
 const password = z.string().min(8, "Password must be at least 8 characters");
@@ -197,6 +198,8 @@ export const rest = new Hono<AuthEnv>()
     if (target.id === c.get("user").id) throw new HTTPException(400, { message: "You cannot remove yourself" });
     await db.deleteFrom("users").where("id", "=", target.id).execute();
     return c.json({ ok: true });
-  });
+  })
+
+  .route("/webhooks", webhooksRest);
 
 export type RestApi = typeof rest;
