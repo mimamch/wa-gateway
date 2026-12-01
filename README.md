@@ -49,6 +49,8 @@ services:
 
 Optional settings (Postgres, history sync, …) are listed under [Configuration](#configuration).
 
+The image is also on GitHub: `ghcr.io/mimamch/wa-gateway`. Use `:5` to stay on v5 (`:5.0` or `:5.0.0` to pin further) instead of `:latest`.
+
 ### 3. Start it
 
 ```bash
