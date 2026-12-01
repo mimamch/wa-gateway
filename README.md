@@ -1,4 +1,4 @@
-# WA Gateway
+# WA Gateway | A self-hosted open-source WA Gateway Multi Session
 
 A self-hosted, multi-session WhatsApp gateway with a web dashboard. Set it up with Docker, create your account in the browser, link your numbers, and send messages over a simple HTTP API.
 
