@@ -33,6 +33,12 @@ const app = new Hono()
   .route("/session", sessionApi)
   .route("/message", messageApi)
   .route("/profile", profileApi)
+  // Media comes from untrusted senders (e.g. a document named evil.html): never let it run as our origin.
+  .use("/media/*", async (c, next) => {
+    await next();
+    c.header("content-security-policy", "sandbox");
+    c.header("x-content-type-options", "nosniff");
+  })
   .use("/media/*", serveStatic({ root: env.MEDIA_DIR, rewriteRequestPath: (p) => p.replace(/^\/media/, "") }))
   .use("/assets/*", serveStatic({ root: env.WEB_DIST }))
   // SPA fallback: any other browser navigation gets the dashboard

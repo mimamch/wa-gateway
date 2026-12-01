@@ -13,6 +13,8 @@ import pino from "pino";
 import { db, now } from "../db/index.ts";
 import { env } from "../env.ts";
 import { useDbAuthState } from "./auth-state.ts";
+import { RECEIPT_STATUSES, type ReceiptStatus } from "./message-info.ts";
+import { deleteInboxData, getStoredMessage, persistEvents } from "./store.ts";
 
 export type SessionStatus = "connecting" | "connected" | "disconnected";
 
@@ -21,14 +23,13 @@ export type LiveSession = {
   sock: WASocket;
   status: SessionStatus;
   qr: string | null;
+  /** epoch ms when WhatsApp replaces the current QR */
+  qrExpiresAt: number | null;
   pairingCode: string | null;
   user: { name: string; phoneNumber: string } | null;
   retries: number;
 };
 
-export type ReceiptStatus = "error" | "pending" | "server" | "delivered" | "read" | "played";
-// index = proto.WebMessageInfo.Status (ERROR, PENDING, SERVER_ACK, DELIVERY_ACK, READ, PLAYED)
-const receiptStatus: ReceiptStatus[] = ["error", "pending", "server", "delivered", "read", "played"];
 
 type Events = {
   status: [sessionId: string, status: SessionStatus];
@@ -40,7 +41,7 @@ type Events = {
 export const waEvents = new EventEmitter<Events>();
 
 const sessions = new Map<string, LiveSession>();
-const logger = pino({ level: env.BAILEYS_LOG_LEVEL });
+export const logger = pino({ level: env.BAILEYS_LOG_LEVEL });
 let version: ReturnType<typeof fetchLatestBaileysVersion> | undefined;
 
 const setStatus = (s: LiveSession, status: SessionStatus) => {
@@ -59,6 +60,10 @@ const connect = async (id: string, phoneNumber?: string) => {
     logger,
     browser: Browsers.ubuntu("Chrome"),
     markOnlineOnConnect: false,
+    // inbox: recent history only (HISTORY_SYNC_DAYS), and let Baileys look up stored messages for retries
+    syncFullHistory: false,
+    shouldSyncHistoryMessage: () => env.HISTORY_SYNC_DAYS > 0,
+    getMessage: getStoredMessage(id),
   });
 
   const prev = sessions.get(id);
@@ -67,22 +72,27 @@ const connect = async (id: string, phoneNumber?: string) => {
     sock,
     status: prev?.status ?? "connecting",
     qr: null,
+    qrExpiresAt: null,
     pairingCode: null,
     user: prev?.user ?? null,
     retries: prev?.retries ?? 0,
   };
   sessions.set(id, s);
   let pairingRequested = false;
+  let qrCount = 0;
 
   sock.ev.process(async (events) => {
     // ignore events from a socket that was replaced (reconnect) or removed (logout)
     if (sessions.get(id)?.sock !== sock) return;
 
     if (events["creds.update"]) await saveCreds();
+    await persistEvents(id, sock, events).catch((e) => console.error(`[${id}] inbox store failed`, e));
 
     const update = events["connection.update"];
     if (update?.qr) {
       s.qr = update.qr;
+      // Baileys' default qrTimeout: the first QR lives 60s, later ones 20s
+      s.qrExpiresAt = Date.now() + (qrCount++ ? 20_000 : 60_000);
       if (phoneNumber && !pairingRequested && !state.creds.registered) {
         pairingRequested = true;
         try {
@@ -97,6 +107,7 @@ const connect = async (id: string, phoneNumber?: string) => {
     if (update?.connection === "open") {
       s.retries = 0;
       s.qr = s.pairingCode = null;
+      s.qrExpiresAt = null;
       s.user = {
         name: sock.user?.name ?? "",
         phoneNumber: sock.user?.id.split(":")[0] ?? "",
@@ -130,7 +141,7 @@ const connect = async (id: string, phoneNumber?: string) => {
     }
 
     for (const { key, update: u } of events["messages.update"] ?? []) {
-      if (u.status != null) waEvents.emit("receipt", id, key, receiptStatus[u.status] ?? "error");
+      if (u.status != null) waEvents.emit("receipt", id, key, RECEIPT_STATUSES[u.status] ?? "error");
     }
   });
 };
@@ -157,6 +168,7 @@ export const deleteSession = async (id: string) => {
   }
   await db.deleteFrom("wa_auth").where("session_id", "=", id).execute();
   await db.deleteFrom("wa_sessions").where("id", "=", id).execute();
+  await deleteInboxData(id);
 };
 
 export const getSession = (id: string) => sessions.get(id);

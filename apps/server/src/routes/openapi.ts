@@ -16,6 +16,28 @@ const post = (tag: string, summary: string, body: ZodType, description?: string)
 });
 
 const sessionParam = { name: "session", in: "path", required: true, schema: { type: "string" } };
+const chatParam = {
+  name: "chat",
+  in: "path",
+  required: true,
+  description: "Phone number with country code, or a full JID (groups: 1203630…@g.us)",
+  schema: { type: "string" },
+};
+
+const queryParams = (schema: ZodType) => {
+  const { properties = {} } = z.toJSONSchema(schema, { io: "input" }) as { properties?: Record<string, { description?: string }> };
+  return Object.entries(properties).map(([name, s]) => ({ name, in: "query", description: s.description, schema: s }));
+};
+
+const historyGet = (summary: string, parameters: unknown[], description?: string) => ({
+  get: {
+    tags: ["History"],
+    summary,
+    description,
+    parameters,
+    responses: { "200": { description: "OK" }, "404": { description: "Session not found" }, "401": errors["401"] },
+  },
+});
 
 const webhookExample = (event: string, data: unknown) => ({
   post: {
@@ -53,7 +75,15 @@ export const document = {
   },
   components: { securitySchemes: { apiKey: { type: "apiKey", in: "header", name: "key" } } },
   security: [{ apiKey: [] }],
-  tags: [{ name: "Sessions" }, { name: "Messages" }, { name: "Profile" }],
+  tags: [
+    { name: "Sessions" },
+    { name: "Messages" },
+    {
+      name: "History",
+      description: "Chats and messages stored by the gateway since the session was linked (plus `HISTORY_SYNC_DAYS` of history).",
+    },
+    { name: "Profile" },
+  ],
   paths: {
     "/session": { get: { tags: ["Sessions"], summary: "List sessions", responses: { "200": { description: "OK" }, ...errors } } },
     "/session/start": {
@@ -70,6 +100,17 @@ export const document = {
     "/message/send-audio": post("Messages", "Send audio / voice note", schemas.sendAudio),
     "/message/send-sticker": post("Messages", "Send sticker", schemas.sendSticker),
     "/message/send-poll": post("Messages", "Send poll", schemas.sendPoll),
+    "/session/{session}/chats": historyGet("List chats", [sessionParam, ...queryParams(schemas.chats)]),
+    "/session/{session}/chats/{chat}/messages": historyGet(
+      "List messages in a chat",
+      [sessionParam, chatParam, ...queryParams(schemas.messages)],
+      "Newest page first; messages inside a page are oldest → newest. Pass `next_before` back as `before` for the previous page (null when there is none).",
+    ),
+    "/session/{session}/chats/{chat}/messages/{id}/media": historyGet(
+      "Download a message's media",
+      [sessionParam, chatParam, { name: "id", in: "path", required: true, schema: { type: "string" } }],
+      "Fetched from WhatsApp on first request, then cached. 410 when WhatsApp no longer has the file.",
+    ),
     "/profile": post("Profile", "Profile picture & status of a contact", schemas.profile),
   },
   webhooks: Object.fromEntries(

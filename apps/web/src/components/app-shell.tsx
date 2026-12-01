@@ -1,6 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Activity,
   ChevronsUpDown,
+  ScrollText,
+  Inbox as InboxIcon,
   KeyRound,
   Webhook,
   LogOut,
@@ -54,10 +57,13 @@ export type Me = {
 };
 
 const nav = [
+  { to: "/inbox", label: "Inbox", icon: InboxIcon, adminOnly: false },
   { to: "/sessions", label: "Sessions", icon: Smartphone, adminOnly: false },
+  { to: "/events", label: "Events", icon: Activity, adminOnly: false },
   { to: "/api-keys", label: "API Keys", icon: KeyRound, adminOnly: true },
   { to: "/webhooks", label: "Webhooks", icon: Webhook, adminOnly: true },
   { to: "/users", label: "Users", icon: Users, adminOnly: true },
+  { to: "/audit", label: "Audit log", icon: ScrollText, adminOnly: true },
 ];
 
 const UserMenu = ({ user }: { user: Me }) => {
@@ -145,7 +151,7 @@ const AppSidebar = ({ user }: { user: Me }) => {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
-              <Link to="/sessions">
+              <Link to="/inbox">
                 <LogoMark />
                 <div className="grid text-left leading-tight">
                   <span className="font-heading font-semibold">WA Gateway</span>
@@ -223,19 +229,33 @@ export const AppShell = ({
   children: ReactNode;
 }) => {
   const { pathname } = useLocation();
+  const fullBleed = pathname.startsWith("/inbox");
   const title =
     nav.find((n) => pathname.startsWith(n.to))?.label ??
     (pathname.startsWith("/account") ? "Account" : "");
   return (
     <SidebarProvider>
       <AppSidebar user={user} />
-      <SidebarInset>
+      {/* the inbox manages its own scrolling panes, so it gets a fixed-height, edge-to-edge area */}
+      <SidebarInset
+        className={
+          fullBleed
+            ? "h-svh overflow-hidden md:h-[calc(100svh-1rem)]"
+            : undefined
+        }
+      >
         <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
           <SidebarTrigger className="-ml-1" />
           <span className="text-sm font-medium">{title}</span>
           <RepoLink />
         </header>
-        <div className="mx-auto w-full max-w-5xl flex-1 p-4 md:p-8">
+        <div
+          className={
+            fullBleed
+              ? "flex min-h-0 min-w-0 flex-1"
+              : "mx-auto w-full max-w-5xl flex-1 p-4 md:p-8"
+          }
+        >
           {children}
         </div>
       </SidebarInset>

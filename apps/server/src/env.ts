@@ -23,6 +23,10 @@ export const env = z
       .default(fileURLToPath(new URL("../../web/dist", import.meta.url))),
     /** Set by `pnpm dev`: browser visits are redirected to the Vite dev server (hot reload). */
     WEB_DEV_URL: z.preprocess(emptyAsUndefined, z.string().url().optional()),
+    /** Inbox: how many days of history to import when a number is linked (0 = none). */
+    HISTORY_SYNC_DAYS: z.coerce.number().int().min(0).default(7),
+    /** Inbox: send blue ticks to the sender when a chat is opened in the dashboard. */
+    INBOX_READ_RECEIPTS: z.stringbool().default(false),
     BAILEYS_LOG_LEVEL: z.string().default("silent"),
   })
   .parse(process.env);

@@ -5,6 +5,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { randomToken } from "../auth/crypto.ts";
 import { requireAdmin, type AuthEnv } from "../auth/index.ts";
+import { audit } from "../audit.ts";
 import { db, now } from "../db/index.ts";
 import { deliverDue, enqueue, WEBHOOK_EVENTS } from "../webhook.ts";
 import { validate } from "./validate.ts";
@@ -67,6 +68,7 @@ export const webhooksRest = new Hono<AuthEnv>()
         created_at: now(),
       })
       .execute();
+    await audit(c, "webhook.create", p.url);
     return c.json(view(await findWebhook(id)));
   })
   .put("/:id", validate("json", webhookInput), async (c) => {
@@ -77,11 +79,14 @@ export const webhooksRest = new Hono<AuthEnv>()
       .set({ session_id: p.sessionId, url: p.url, events: JSON.stringify(p.events), enabled: p.enabled ? 1 : 0 })
       .where("id", "=", id)
       .execute();
+    await audit(c, p.enabled ? "webhook.update" : "webhook.disable", p.url);
     if (p.enabled) void deliverDue(); // flush anything queued while it was disabled
     return c.json(view(await findWebhook(id)));
   })
   .delete("/:id", async (c) => {
-    await db.deleteFrom("webhooks").where("id", "=", (await findWebhook(c.req.param("id"))).id).execute();
+    const hook = await findWebhook(c.req.param("id"));
+    await db.deleteFrom("webhooks").where("id", "=", hook.id).execute();
+    await audit(c, "webhook.delete", hook.url);
     return c.json({ ok: true });
   })
   .post("/:id/test", async (c) => {

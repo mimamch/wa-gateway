@@ -7,7 +7,7 @@ import { env } from "../env.ts";
 import { randomToken, sha256 } from "./crypto.ts";
 
 export type User = Omit<DB["users"], "password_hash">;
-export type AuthEnv = { Variables: { user: User } };
+export type AuthEnv = { Variables: { user: User; actor: string } };
 
 const COOKIE = "wag_session";
 const SESSION_DAYS = 30;
@@ -51,6 +51,7 @@ export const requireUser = createMiddleware<AuthEnv>(async (c, next) => {
   const user = await getCurrentUser(c);
   if (!user) throw new HTTPException(401, { message: "Unauthorized" });
   c.set("user", user);
+  c.set("actor", user.email);
   await next();
 });
 
@@ -60,23 +61,24 @@ export const requireAdmin = createMiddleware<AuthEnv>(async (c, next) => {
 });
 
 /** API auth: v4 `key` header/query, or `x-api-key`. Accepts env KEY or a dashboard-created key. */
-export const requireApiKey = createMiddleware(async (c, next) => {
+export const requireApiKey = createMiddleware<{ Variables: { actor: string } }>(async (c, next) => {
   const key = c.req.header("key") || c.req.header("x-api-key") || c.req.query("key");
-  if (!key || !(await isValidApiKey(key))) {
-    throw new HTTPException(401, { message: "Unauthorized" });
-  }
+  const name = key ? await apiKeyName(key) : null;
+  if (!name) throw new HTTPException(401, { message: "Unauthorized" });
+  c.set("actor", `API key: ${name}`);
   await next();
 });
 
-const isValidApiKey = async (key: string) => {
-  if (env.KEY && sha256(key) === sha256(env.KEY)) return true;
+/** Name of the matching key (for the audit log), or null when invalid. */
+const apiKeyName = async (key: string) => {
+  if (env.KEY && sha256(key) === sha256(env.KEY)) return "KEY (env)";
   const row = await db
     .updateTable("api_keys")
     .set({ last_used_at: now() })
     .where("key_hash", "=", sha256(key))
-    .returning("id")
+    .returning("name")
     .executeTakeFirst();
-  return Boolean(row);
+  return row?.name ?? null;
 };
 
 export const createApiKey = () => {

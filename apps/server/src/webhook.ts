@@ -1,8 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { getContentType, normalizeMessageContent, type WAMessage } from "baileys";
+import { EventEmitter } from "node:events";
+import type { WAMessage } from "baileys";
 import { db, now } from "./db/index.ts";
 import { env } from "./env.ts";
 import { saveIncomingMedia, type MediaFiles } from "./whatsapp/media.ts";
+import { messageText, messageType } from "./whatsapp/message-info.ts";
 import { waEvents } from "./whatsapp/manager.ts";
 
 export const WEBHOOK_EVENTS = ["message.received", "message.sent", "message.status", "session.status"] as const;
@@ -14,29 +16,6 @@ const MAX_ATTEMPTS = RETRY_DELAYS_S.length + 1;
 const KEEP_DELIVERIES_DAYS = 7;
 
 /* --------------------------------- payloads --------------------------------- */
-
-const messageText = (m: WAMessage) => {
-  const msg = normalizeMessageContent(m.message);
-  return (
-    msg?.conversation ||
-    msg?.extendedTextMessage?.text ||
-    msg?.imageMessage?.caption ||
-    msg?.videoMessage?.caption ||
-    msg?.documentMessage?.caption ||
-    msg?.contactMessage?.displayName ||
-    msg?.locationMessage?.comment ||
-    msg?.liveLocationMessage?.caption ||
-    msg?.reactionMessage?.text ||
-    null
-  );
-};
-
-const messageType = (m: WAMessage) => {
-  const type = getContentType(normalizeMessageContent(m.message));
-  if (!type) return "unknown";
-  if (type === "conversation" || type === "extendedTextMessage") return "text";
-  return type.replace(/Message(V\d)?$/, ""); // imageMessage → image, pollCreationMessageV3 → pollCreation
-};
 
 const messageData = (m: WAMessage, media: MediaFiles | null) => {
   const isGroup = m.key.remoteJid?.endsWith("@g.us") ?? false;
@@ -50,11 +29,29 @@ const messageData = (m: WAMessage, media: MediaFiles | null) => {
     from_me: Boolean(m.key.fromMe),
     is_group: isGroup,
     push_name: m.pushName ?? null,
-    type: messageType(m),
-    text: messageText(m),
+    type: messageType(m.message),
+    text: messageText(m.message),
     media: mediaEntry ? { type: mediaEntry[0], file: mediaEntry[1], url: `/media/${mediaEntry[1]}` } : null,
     timestamp: Number(m.messageTimestamp ?? 0) || null,
   };
+};
+
+/* ------------------------------ live monitor -------------------------------- */
+
+export type MonitorEvent = { id: number; at: string; session: string; event: WebhookEvent; data: unknown };
+
+// ponytail: in-memory ring of the last 200 events, lost on restart; persist it if people need older events
+const KEEP_EVENTS = 200;
+export const recentEvents: MonitorEvent[] = [];
+export const monitor = new EventEmitter<{ event: [MonitorEvent] }>();
+let eventSeq = 0;
+
+/** Feeds the dashboard's event monitor with exactly what webhooks receive (minus downloaded media). */
+const observe = (session: string, event: WebhookEvent, data: unknown) => {
+  const e = { id: ++eventSeq, at: now(), session, event, data };
+  recentEvents.push(e);
+  if (recentEvents.length > KEEP_EVENTS) recentEvents.shift();
+  monitor.emit("event", e);
 };
 
 /* ---------------------------------- queue ----------------------------------- */
@@ -200,6 +197,7 @@ const safe =
 
 export const registerWebhooks = () => {
   waEvents.on("status", safe(async (session, status) => {
+    observe(session, "session.status", { status });
     if (env.WEBHOOK_BASE_URL) postLegacy("/session", { session, status });
     const hooks = await hooksFor(session, "session.status");
     await enqueue(hooks.map((h) => h.id), "session.status", session, { status });
@@ -208,6 +206,7 @@ export const registerWebhooks = () => {
   waEvents.on("message", safe(async (session, m) => {
     if (m.key.remoteJid?.endsWith("@broadcast")) return; // status updates, broadcast lists
     const event = m.key.fromMe ? "message.sent" : "message.received";
+    observe(session, event, messageData(m, null));
     const hooks = await hooksFor(session, event);
     const legacy = Boolean(env.WEBHOOK_BASE_URL) && !m.key.fromMe;
     if (!hooks.length && !legacy) return;
@@ -227,7 +226,7 @@ export const registerWebhooks = () => {
         from: m.key.remoteJid ?? null,
         // Baileys 7: when `from` is a LID (…@lid), this carries the phone-number JID if known
         from_alt: m.key.remoteJidAlt ?? null,
-        message: messageText(m),
+        message: messageText(m.message),
         media,
       });
     }
@@ -235,13 +234,10 @@ export const registerWebhooks = () => {
   }));
 
   waEvents.on("receipt", safe(async (session, key, status) => {
+    const data = { id: key.id, chat: key.remoteJid, from_me: Boolean(key.fromMe), status };
+    observe(session, "message.status", data);
     const hooks = await hooksFor(session, "message.status");
-    await enqueue(hooks.map((h) => h.id), "message.status", session, {
-      id: key.id,
-      chat: key.remoteJid,
-      from_me: Boolean(key.fromMe),
-      status,
-    });
+    await enqueue(hooks.map((h) => h.id), "message.status", session, data);
   }));
 
   setInterval(() => void deliverDue(), 5_000).unref();

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, Link2, Plus, QrCode, Smartphone, Trash2 } from "lucide-react";
+import { CircleCheck, Link2, Plus, QrCode, RefreshCw, Smartphone, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, ApiError, call } from "@/api";
@@ -42,7 +42,7 @@ const Stat = ({ label, value }: { label: string; value: number | undefined }) =>
 export const SessionsPage = () => {
   const queryClient = useQueryClient();
   const [adding, setAdding] = useState(false);
-  const [linking, setLinking] = useState<string | null>(null);
+  const [linking, setLinking] = useState<{ id: string; phoneNumber?: string } | null>(null);
 
   const sessions = useQuery({
     queryKey: ["sessions"],
@@ -141,7 +141,7 @@ export const SessionsPage = () => {
               </CardContent>
               <CardFooter className="gap-2">
                 {s.status !== "connected" && (
-                  <Button variant="outline" size="sm" onClick={() => setLinking(s.id)}>
+                  <Button variant="outline" size="sm" onClick={() => setLinking({ id: s.id })}>
                     <Link2 /> Link device
                   </Button>
                 )}
@@ -164,12 +164,12 @@ export const SessionsPage = () => {
       <AddSessionDialog
         open={adding}
         onOpenChange={setAdding}
-        onCreated={(id) => {
+        onCreated={(link) => {
           setAdding(false);
-          setLinking(id);
+          setLinking(link);
         }}
       />
-      {linking && <LinkDialog id={linking} onClose={() => setLinking(null)} />}
+      {linking && <LinkDialog {...linking} onClose={() => setLinking(null)} />}
     </>
   );
 };
@@ -181,17 +181,20 @@ const AddSessionDialog = ({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onCreated: (id: string) => void;
+  onCreated: (link: { id: string; phoneNumber?: string }) => void;
 }) => {
   const queryClient = useQueryClient();
   const [method, setMethod] = useState<"qr" | "code">("qr");
   const create = useMutation({
-    mutationFn: (v: Record<string, string>) =>
-      call(api.sessions.$post({ json: { id: v.id!, phoneNumber: method === "code" ? v.phoneNumber : undefined } })),
-    onSuccess: (s) => {
+    mutationFn: async (v: Record<string, string>) => {
+      const phoneNumber = method === "code" ? v.phoneNumber : undefined;
+      const s = await call(api.sessions.$post({ json: { id: v.id!, phoneNumber } }));
+      return { id: s.id, phoneNumber };
+    },
+    onSuccess: (link) => {
       queryClient.invalidateQueries({ queryKey: ["sessions"] });
       create.reset();
-      onCreated(s.id);
+      onCreated(link);
     },
   });
 
@@ -206,7 +209,22 @@ const AddSessionDialog = ({
           <FieldGroup>
             <Field>
               <FieldLabel htmlFor="session-id">Session ID</FieldLabel>
-              <Input id="session-id" name="id" required pattern="[\w\-]{1,64}" placeholder="sales-team" autoFocus />
+              <Input
+                id="session-id"
+                name="id"
+                required
+                pattern="[\w\-]{1,64}"
+                placeholder="sales-team"
+                autoFocus
+                onInput={(e) => {
+                  // spaces aren't allowed in IDs: "sales team" becomes "sales_team" as you type or paste
+                  const el = e.currentTarget;
+                  if (!/\s/.test(el.value)) return;
+                  const caret = el.selectionStart;
+                  el.value = el.value.replace(/\s/g, "_");
+                  el.setSelectionRange(caret, caret);
+                }}
+              />
               <FieldDescription>Letters, numbers, - and _. You'll use this in API calls.</FieldDescription>
             </Field>
             <Field>
@@ -253,7 +271,8 @@ const Steps = ({ items }: { items: React.ReactNode[] }) => (
   </ol>
 );
 
-const LinkDialog = ({ id, onClose }: { id: string; onClose: () => void }) => {
+const LinkDialog = ({ id, phoneNumber, onClose }: { id: string; phoneNumber?: string; onClose: () => void }) => {
+  const queryClient = useQueryClient();
   const session = useQuery({
     queryKey: ["session", id],
     queryFn: () => call(api.sessions[":id"].$get({ param: { id } })),
@@ -261,13 +280,29 @@ const LinkDialog = ({ id, onClose }: { id: string; onClose: () => void }) => {
   });
   const s = session.data;
   const expired = session.error instanceof ApiError && session.error.status === 404;
+  // the expired session was removed on the server; starting it again under the same ID gives a fresh code
+  const restart = useMutation({
+    mutationFn: () => call(api.sessions.$post({ json: { id, phoneNumber } })),
+    onSuccess: () => {
+      queryClient.resetQueries({ queryKey: ["session", id] });
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    },
+  });
 
   let body: React.ReactNode;
   if (expired) {
     body = (
-      <p className="text-sm text-muted-foreground">
-        The code expired before it was used, so the session was removed. Add it again to get a fresh code.
-      </p>
+      <div className="flex flex-col items-center gap-4 py-6 text-center">
+        <QrCode className="size-10 text-muted-foreground" />
+        <p className="text-sm text-muted-foreground">
+          The {phoneNumber ? "pairing code" : "QR code"} expired before it was used.
+        </p>
+        <ErrorMessage error={restart.error} />
+        <Button onClick={() => restart.mutate()} disabled={restart.isPending}>
+          {restart.isPending ? <Spinner /> : <RefreshCw />}
+          {phoneNumber ? "Get a new code" : "Generate new QR"}
+        </Button>
+      </div>
     );
   } else if (s?.status === "connected") {
     body = (
@@ -313,6 +348,11 @@ const LinkDialog = ({ id, onClose }: { id: string; onClose: () => void }) => {
         <div className="mx-auto w-fit rounded-xl border bg-white p-3">
           <img src={s.qr} alt="WhatsApp QR code" className="size-60" />
         </div>
+        {s.qrExpiresIn != null && (
+          <p className="-mt-3 text-center text-xs text-muted-foreground tabular-nums">
+            {s.qrExpiresIn > 0 ? `New code in ${s.qrExpiresIn}s` : "Getting a new code…"}
+          </p>
+        )}
         <Steps
           items={[
             "Open WhatsApp on your phone",

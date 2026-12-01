@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { csrf } from "hono/csrf";
+import { streamSSE } from "hono/streaming";
 import { HTTPException } from "hono/http-exception";
 import QRCode from "qrcode";
 import { z } from "zod";
@@ -15,10 +16,13 @@ import {
   startLoginSession,
   type AuthEnv,
 } from "../auth/index.ts";
+import { audit } from "../audit.ts";
 import { db, now } from "../db/index.ts";
 import { deleteSession, getSession, listSessions, startSession, type LiveSession } from "../whatsapp/manager.ts";
+import { monitor, recentEvents, type MonitorEvent } from "../webhook.ts";
 import { validate } from "./validate.ts";
 import { webhooksRest } from "./webhooks.ts";
+import { inboxRest } from "./inbox.ts";
 
 const email = z.string().trim().toLowerCase().email();
 const password = z.string().min(8, "Password must be at least 8 characters");
@@ -30,6 +34,8 @@ const sessionView = async (s: LiveSession, withQr = false) => ({
   user: s.user,
   pairingCode: withQr ? s.pairingCode : null,
   qr: withQr && s.qr && s.status !== "connected" ? await QRCode.toDataURL(s.qr, { margin: 1, width: 280 }) : null,
+  // seconds, computed here so the browser's clock doesn't matter
+  qrExpiresIn: withQr && s.qrExpiresAt ? Math.max(0, Math.round((s.qrExpiresAt - Date.now()) / 1000)) : null,
 });
 
 const findSession = (id: string) => {
@@ -60,6 +66,7 @@ export const rest = new Hono<AuthEnv>()
       return true;
     });
     if (!created) throw new HTTPException(409, { message: "Setup already completed" });
+    await audit(c, "auth.setup", null, p.email);
     await startLoginSession(c, id);
     return c.json({ ok: true });
   })
@@ -68,12 +75,16 @@ export const rest = new Hono<AuthEnv>()
     const p = c.req.valid("json");
     const user = await db.selectFrom("users").selectAll().where("email", "=", p.email).executeTakeFirst();
     if (!user || !(await verifyPassword(p.password, user.password_hash))) {
+      await audit(c, "auth.login_failed", null, p.email);
       throw new HTTPException(401, { message: "Invalid email or password" });
     }
+    await audit(c, "auth.login", null, user.email);
     await startLoginSession(c, user.id);
     return c.json({ ok: true });
   })
   .post("/logout", async (c) => {
+    const user = await getCurrentUser(c);
+    if (user) await audit(c, "auth.logout", null, user.email);
     await endLoginSession(c);
     return c.json({ ok: true });
   })
@@ -91,6 +102,7 @@ export const rest = new Hono<AuthEnv>()
         throw new HTTPException(400, { message: "Current password is wrong" });
       }
       await db.updateTable("users").set({ password_hash: await hashPassword(p.newPassword) }).where("id", "=", me.id).execute();
+      await audit(c, "user.password_change", me.email);
       return c.json({ ok: true });
     },
   )
@@ -110,12 +122,16 @@ export const rest = new Hono<AuthEnv>()
     ),
     async (c) => {
       const p = c.req.valid("json");
-      return c.json(await sessionView(await startSession(p.id, { phoneNumber: p.phoneNumber }), true));
+      const s = await startSession(p.id, { phoneNumber: p.phoneNumber });
+      await audit(c, "session.create", p.id);
+      return c.json(await sessionView(s, true));
     },
   )
   .get("/sessions/:id", async (c) => c.json(await sessionView(findSession(c.req.param("id")), true)))
   .delete("/sessions/:id", async (c) => {
-    await deleteSession(findSession(c.req.param("id")).id);
+    const { id } = findSession(c.req.param("id"));
+    await deleteSession(id);
+    await audit(c, "session.delete", id);
     return c.json({ ok: true });
   })
 
@@ -139,11 +155,12 @@ export const rest = new Hono<AuthEnv>()
   )
   .post("/api-keys", requireAdmin, validate("json", z.object({ name })), async (c) => {
     const { key, key_hash, key_hint } = createApiKey();
+    const { name } = c.req.valid("json");
     await db
       .insertInto("api_keys")
       .values({
         id: randomUUID(),
-        name: c.req.valid("json").name,
+        name,
         key_hash,
         key_hint,
         created_by: c.get("user").id,
@@ -151,10 +168,12 @@ export const rest = new Hono<AuthEnv>()
         created_at: now(),
       })
       .execute();
+    await audit(c, "api_key.create", name);
     return c.json({ key }); // shown once; only the hash is stored
   })
   .delete("/api-keys/:id", requireAdmin, async (c) => {
-    await db.deleteFrom("api_keys").where("id", "=", c.req.param("id")).execute();
+    const row = await db.deleteFrom("api_keys").where("id", "=", c.req.param("id")).returning("name").executeTakeFirst();
+    if (row) await audit(c, "api_key.delete", row.name);
     return c.json({ ok: true });
   })
 
@@ -188,18 +207,55 @@ export const rest = new Hono<AuthEnv>()
           created_at: now(),
         })
         .execute();
+      await audit(c, "user.create", `${p.email} (${p.role})`);
       return c.json({ ok: true });
     },
   )
   .delete("/users/:id", requireAdmin, async (c) => {
-    const target = await db.selectFrom("users").select(["id", "role"]).where("id", "=", c.req.param("id")).executeTakeFirst();
+    const target = await db.selectFrom("users").select(["id", "email", "role"]).where("id", "=", c.req.param("id")).executeTakeFirst();
     if (!target) throw new HTTPException(404, { message: "User not found" });
     if (target.role === "owner") throw new HTTPException(400, { message: "The owner cannot be removed" });
     if (target.id === c.get("user").id) throw new HTTPException(400, { message: "You cannot remove yourself" });
     await db.deleteFrom("users").where("id", "=", target.id).execute();
+    await audit(c, "user.delete", target.email);
     return c.json({ ok: true });
   })
 
-  .route("/webhooks", webhooksRest);
+  /* ------------------------------ monitor --------------------------- */
+  /** SSE: the last events first, then live ones as they happen. */
+  .get("/monitor", (c) =>
+    streamSSE(c, async (stream) => {
+      const send = (e: MonitorEvent) => void stream.writeSSE({ event: "event", id: String(e.id), data: JSON.stringify(e) });
+      recentEvents.forEach(send);
+      monitor.on("event", send);
+      stream.onAbort(() => void monitor.off("event", send));
+      while (!stream.aborted) {
+        await stream.writeSSE({ event: "ping", data: "" });
+        await stream.sleep(25_000);
+      }
+    }),
+  )
+
+  /* ------------------------------ audit ----------------------------- */
+  .get(
+    "/audit",
+    requireAdmin,
+    validate("query", z.object({ q: z.string().trim().max(100).optional(), before: z.string().optional() })),
+    async (c) => {
+      const { q, before } = c.req.valid("query");
+      let query = db.selectFrom("audit_log").selectAll().orderBy("created_at", "desc").limit(100);
+      if (before) query = query.where("created_at", "<", before); // ponytail: entries sharing the boundary millisecond can be skipped
+      if (q) {
+        const like = `%${q.toLowerCase()}%`;
+        query = query.where((eb) =>
+          eb.or((["actor", "action", "target", "ip"] as const).map((col) => eb(eb.fn("lower", [col]), "like", like))),
+        );
+      }
+      return c.json(await query.execute());
+    },
+  )
+
+  .route("/webhooks", webhooksRest)
+  .route("/inbox", inboxRest);
 
 export type RestApi = typeof rest;

@@ -1,4 +1,9 @@
-import { QueryCache, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import {
+  QueryCache,
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,9 +15,12 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import "@/index.css";
 import { AccountPage } from "@/pages/account";
+import { AuditPage } from "@/pages/audit";
+import { EventsPage } from "@/pages/events";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { WebhooksPage } from "@/pages/webhooks";
 import { LoginPage, SetupPage } from "@/pages/auth";
+import { InboxPage } from "@/pages/inbox";
 import { SessionsPage } from "@/pages/sessions";
 import { UsersPage } from "@/pages/users";
 
@@ -21,14 +29,23 @@ const queryClient: QueryClient = new QueryClient({
   // A 401 anywhere means the login expired: re-check status, which swaps to the login screen.
   queryCache: new QueryCache({
     onError: (e) => {
-      if (e instanceof ApiError && e.status === 401) queryClient.invalidateQueries({ queryKey: ["status"] });
+      if (e instanceof ApiError && e.status === 401)
+        queryClient.invalidateQueries({ queryKey: ["status"] });
     },
   }),
 });
 
 const App = () => {
-  const { data, error } = useQuery({ queryKey: ["status"], queryFn: () => call(api.status.$get()) });
-  if (error) return <p className="p-8 text-destructive">Cannot reach the server: {error.message}</p>;
+  const { data, error } = useQuery({
+    queryKey: ["status"],
+    queryFn: () => call(api.status.$get()),
+  });
+  if (error)
+    return (
+      <p className="p-8 text-destructive">
+        Cannot reach the server: {error.message}
+      </p>
+    );
   if (!data)
     return (
       <div className="flex min-h-svh items-center justify-center">
@@ -42,10 +59,15 @@ const App = () => {
   return (
     <AppShell user={data.user}>
       <Routes>
+        <Route path="/inbox" element={<InboxPage />} />
         <Route path="/sessions" element={<SessionsPage />} />
+        <Route path="/events" element={<EventsPage />} />
         {isAdmin && <Route path="/api-keys" element={<ApiKeysPage />} />}
         {isAdmin && <Route path="/webhooks" element={<WebhooksPage />} />}
-        {isAdmin && <Route path="/users" element={<UsersPage me={data.user} />} />}
+        {isAdmin && (
+          <Route path="/users" element={<UsersPage me={data.user} />} />
+        )}
+        {isAdmin && <Route path="/audit" element={<AuditPage />} />}
         <Route path="/account" element={<AccountPage user={data.user} />} />
         <Route path="*" element={<Navigate to="/sessions" replace />} />
       </Routes>
@@ -55,7 +77,12 @@ const App = () => {
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
+    <ThemeProvider
+      attribute="class"
+      defaultTheme="dark"
+      enableSystem
+      disableTransitionOnChange
+    >
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
           <BrowserRouter>

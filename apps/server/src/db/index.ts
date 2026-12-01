@@ -39,6 +39,35 @@ export interface DB {
     enabled: number;
     created_at: string;
   };
+  wa_chats: {
+    session_id: string;
+    jid: string;
+    name: string | null;
+    unread_count: number;
+    last_message_at: number;
+    last_message: string | null;
+    last_message_from_me: number;
+  };
+  wa_messages: {
+    session_id: string;
+    chat_jid: string;
+    id: string;
+    from_me: number;
+    sender_jid: string | null;
+    sender_name: string | null;
+    type: string;
+    text: string | null;
+    media_kind: string | null;
+    media_mime: string | null;
+    media_name: string | null;
+    status: string | null;
+    reactions: string | null;
+    edited: number;
+    timestamp: number;
+    raw: string;
+  };
+  wa_contacts: { session_id: string; jid: string; name: string | null; notify: string | null };
+  audit_log: { id: string; actor: string; action: string; target: string | null; ip: string | null; created_at: string };
   webhook_deliveries: {
     id: string;
     webhook_id: string;

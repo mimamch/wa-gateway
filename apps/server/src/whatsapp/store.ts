@@ -1,0 +1,295 @@
+// Persists chats, messages and contacts from Baileys events for the inbox (Baileys 7 has no built-in store).
+import { EventEmitter } from "node:events";
+import {
+  BufferJSON,
+  jidNormalizedUser,
+  WAMessageStubType,
+  type BaileysEventMap,
+  type proto,
+  type WAMessage,
+  type WAMessageKey,
+  type WASocket,
+} from "baileys";
+import { db } from "../db/index.ts";
+import { env } from "../env.ts";
+import { mediaInfo, messageText, messageType, RECEIPT_STATUSES } from "./message-info.ts";
+
+/** `chat: null` = many chats changed (history import). The dashboard listens via SSE. */
+export const inboxEvents = new EventEmitter<{ change: [{ session: string; chat: string | null }] }>();
+
+export const parseRaw = (raw: string): WAMessage => JSON.parse(raw, BufferJSON.reviver);
+const stringify = (value: unknown) => JSON.stringify(value, BufferJSON.replacer);
+
+const ignored = (jid?: string | null) =>
+  !jid || jid.endsWith("@broadcast") || jid.endsWith("@newsletter"); // status updates, broadcast lists, channels
+
+/** Phone-number JID when known (so LID and PN chats with one person don't split), device suffix stripped. */
+export const canonicalJid = async (sock: WASocket, jid: string, alt?: string | null) => {
+  if (!jid.endsWith("@lid")) return jidNormalizedUser(jid);
+  if (alt?.endsWith("@s.whatsapp.net")) return jidNormalizedUser(alt);
+  const pn = await sock.signalRepository.lidMapping.getPNForLID(jid).catch(() => null);
+  return jidNormalizedUser(pn ?? jid);
+};
+
+const PREVIEW: Record<string, string> = {
+  image: "📷 Photo",
+  video: "🎥 Video",
+  audio: "🎤 Audio",
+  document: "📄 Document",
+  sticker: "Sticker",
+  location: "📍 Location",
+  liveLocation: "📍 Live location",
+  contact: "👤 Contact",
+  pollCreation: "📊 Poll",
+  revoked: "🚫 Message deleted",
+};
+const previewOf = (type: string, text: string | null) => (type === "text" ? text : PREVIEW[type] && text ? `${PREVIEW[type]} · ${text}` : PREVIEW[type] ?? text ?? "Message");
+
+const upsertContact = async (session: string, jid: string, fields: { name?: string | null; notify?: string | null }) => {
+  const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v)) as { name?: string; notify?: string };
+  if (!Object.keys(set).length) return;
+  await db
+    .insertInto("wa_contacts")
+    .values({ session_id: session, jid, name: set.name ?? null, notify: set.notify ?? null })
+    .onConflict((oc) => oc.columns(["session_id", "jid"]).doUpdateSet(set))
+    .execute();
+};
+
+const touchChat = async (
+  session: string,
+  sock: WASocket,
+  jid: string,
+  msg: { ts: number; preview: string | null; fromMe: boolean; unread: number },
+) => {
+  const chat = db.selectFrom("wa_chats").where("session_id", "=", session).where("jid", "=", jid);
+  const existing = await chat.select("last_message_at").executeTakeFirst();
+  if (!existing) {
+    const name = jid.endsWith("@g.us") ? ((await sock.groupMetadata(jid).catch(() => null))?.subject ?? null) : null;
+    await db
+      .insertInto("wa_chats")
+      .values({
+        session_id: session,
+        jid,
+        name,
+        unread_count: msg.unread,
+        last_message_at: msg.ts,
+        last_message: msg.preview,
+        last_message_from_me: msg.fromMe ? 1 : 0,
+      })
+      .onConflict((oc) => oc.columns(["session_id", "jid"]).doNothing())
+      .execute();
+    return;
+  }
+  const newer = msg.ts >= existing.last_message_at;
+  await db
+    .updateTable("wa_chats")
+    .set((eb) => ({
+      unread_count: eb("unread_count", "+", msg.unread),
+      ...(newer && { last_message_at: msg.ts, last_message: msg.preview, last_message_from_me: msg.fromMe ? 1 : 0 }),
+    }))
+    .where("session_id", "=", session)
+    .where("jid", "=", jid)
+    .execute();
+};
+
+/** @returns the chat jid when a new message was stored */
+const storeMessage = async (session: string, sock: WASocket, m: WAMessage, isNew: boolean) => {
+  const remote = m.key.remoteJid;
+  if (ignored(remote) || !m.key.id) return null;
+  const type = messageType(m.message);
+  // protocol (edits/revokes arrive as messages.update), reactions (messages.reaction), key distribution, stubs
+  if (type === "unknown" || type === "protocol" || type === "reaction" || type === "senderKeyDistribution") return null;
+
+  const chat = await canonicalJid(sock, remote!, m.key.remoteJidAlt);
+  const fromMe = Boolean(m.key.fromMe);
+  const sender = fromMe
+    ? null
+    : chat.endsWith("@g.us") && m.key.participant
+      ? await canonicalJid(sock, m.key.participant, m.key.participantAlt)
+      : chat;
+  const media = mediaInfo(m.message);
+  const text = messageText(m.message);
+  const ts = Number(m.messageTimestamp ?? 0) || Math.floor(Date.now() / 1000);
+
+  const result = await db
+    .insertInto("wa_messages")
+    .values({
+      session_id: session,
+      chat_jid: chat,
+      id: m.key.id,
+      from_me: fromMe ? 1 : 0,
+      sender_jid: sender,
+      sender_name: fromMe ? null : (m.pushName ?? null),
+      type,
+      text,
+      media_kind: media?.kind ?? null,
+      media_mime: media?.mimetype ?? null,
+      media_name: media?.fileName ?? null,
+      status: fromMe ? (RECEIPT_STATUSES[m.status ?? 2] ?? "server") : null,
+      reactions: null,
+      edited: 0,
+      timestamp: ts,
+      raw: stringify(m),
+    })
+    .onConflict((oc) => oc.columns(["session_id", "chat_jid", "id"]).doNothing())
+    .executeTakeFirst();
+  if (!Number(result.numInsertedOrUpdatedRows ?? 0)) return null; // already stored
+
+  await touchChat(session, sock, chat, { ts, preview: previewOf(type, text), fromMe, unread: isNew && !fromMe ? 1 : 0 });
+  if (sender && m.pushName && !chat.endsWith("@g.us")) await upsertContact(session, sender, { notify: m.pushName });
+  return chat;
+};
+
+const messageRow = (session: string, chat: string, id: string) =>
+  db.selectFrom("wa_messages").where("session_id", "=", session).where("chat_jid", "=", chat).where("id", "=", id);
+
+const updateMessage = (session: string, chat: string, id: string, set: Partial<Record<string, unknown>>) =>
+  db
+    .updateTable("wa_messages")
+    .set(set)
+    .where("session_id", "=", session)
+    .where("chat_jid", "=", chat)
+    .where("id", "=", id)
+    .execute();
+
+const applyUpdates = async (session: string, sock: WASocket, updates: BaileysEventMap["messages.update"]) => {
+  const changed = new Set<string>();
+  for (const { key, update } of updates) {
+    if (ignored(key.remoteJid) || !key.id) continue;
+    const chat = await canonicalJid(sock, key.remoteJid!, key.remoteJidAlt);
+
+    if (update.status != null) {
+      const status = RECEIPT_STATUSES[update.status] ?? "error";
+      const row = await messageRow(session, chat, key.id).select("status").executeTakeFirst();
+      // receipts can arrive out of order: only move forward (delivered → read, never back)
+      if (row && RECEIPT_STATUSES.indexOf(status) > RECEIPT_STATUSES.indexOf((row.status ?? "error") as never)) {
+        await updateMessage(session, chat, key.id, { status });
+        changed.add(chat);
+      }
+    }
+    if (update.message === null && update.messageStubType === WAMessageStubType.REVOKE) {
+      await updateMessage(session, chat, key.id, { type: "revoked", text: null, media_kind: null });
+      changed.add(chat);
+    }
+    const edited = update.message?.editedMessage?.message;
+    if (edited) {
+      await updateMessage(session, chat, key.id, { text: messageText(edited), edited: 1 });
+      changed.add(chat);
+    }
+  }
+  return changed;
+};
+
+const applyReactions = async (session: string, sock: WASocket, reactions: BaileysEventMap["messages.reaction"]) => {
+  const changed = new Set<string>();
+  for (const { key, reaction } of reactions) {
+    if (ignored(key.remoteJid) || !key.id) continue;
+    const chat = await canonicalJid(sock, key.remoteJid!, key.remoteJidAlt);
+    const by = reaction.key?.fromMe
+      ? "me"
+      : await canonicalJid(sock, reaction.key?.participant || reaction.key?.remoteJid || "unknown");
+    const row = await messageRow(session, chat, key.id).select("reactions").executeTakeFirst();
+    if (!row) continue;
+    const map: Record<string, string> = JSON.parse(row.reactions ?? "{}");
+    if (reaction.text) map[by] = reaction.text;
+    else delete map[by];
+    await updateMessage(session, chat, key.id, { reactions: Object.keys(map).length ? JSON.stringify(map) : null });
+    changed.add(chat);
+  }
+  return changed;
+};
+
+const contactJid = (c: { id?: string | null; phoneNumber?: string | null }) =>
+  c.id?.endsWith("@lid") && c.phoneNumber ? jidNormalizedUser(c.phoneNumber) : c.id ? jidNormalizedUser(c.id) : null;
+
+const importHistory = async (session: string, sock: WASocket, h: BaileysEventMap["messaging-history.set"]) => {
+  const since = Math.floor(Date.now() / 1000) - env.HISTORY_SYNC_DAYS * 86400;
+  for (const c of h.contacts) {
+    const jid = contactJid(c);
+    if (jid) await upsertContact(session, jid, { name: c.name, notify: c.notify });
+  }
+  // chats first so names and unread counts are known before their messages land
+  for (const c of h.chats) {
+    if (ignored(c.id) || Number(c.conversationTimestamp ?? 0) < since) continue;
+    const jid = await canonicalJid(sock, c.id!, (c as proto.IConversation).pnJid);
+    const name = c.name || (c as proto.IConversation).displayName || null;
+    await db
+      .insertInto("wa_chats")
+      .values({ session_id: session, jid, name, unread_count: c.unreadCount ?? 0, last_message_at: 0, last_message: null, last_message_from_me: 0 })
+      .onConflict((oc) => oc.columns(["session_id", "jid"]).doUpdateSet({ unread_count: c.unreadCount ?? 0, ...(name && { name }) }))
+      .execute();
+  }
+  // ponytail: one INSERT per message; batch it if large first-time syncs feel slow
+  for (const m of h.messages) {
+    if (Number(m.messageTimestamp ?? 0) >= since) await storeMessage(session, sock, m, false);
+  }
+  // chats with no message inside the window stay empty: drop them
+  await db.deleteFrom("wa_chats").where("session_id", "=", session).where("last_message_at", "=", 0).execute();
+};
+
+/** Called for every Baileys event batch, in order, before anything else reacts to it. */
+export const persistEvents = async (session: string, sock: WASocket, ev: Partial<BaileysEventMap>) => {
+  const changed = new Set<string | null>();
+  const add = (chats: Iterable<string>) => [...chats].forEach((c) => changed.add(c));
+
+  if (ev["messaging-history.set"] && env.HISTORY_SYNC_DAYS > 0) {
+    await importHistory(session, sock, ev["messaging-history.set"]);
+    changed.add(null);
+  }
+  for (const c of [...(ev["contacts.upsert"] ?? []), ...(ev["contacts.update"] ?? [])]) {
+    const jid = contactJid(c);
+    if (jid) await upsertContact(session, jid, { name: c.name, notify: c.notify });
+  }
+  const upsert = ev["messages.upsert"];
+  for (const m of upsert?.messages ?? []) {
+    const chat = await storeMessage(session, sock, m, upsert!.type === "notify");
+    if (chat) changed.add(chat);
+  }
+  if (ev["messages.update"]) add(await applyUpdates(session, sock, ev["messages.update"]));
+  if (ev["messages.reaction"]) add(await applyReactions(session, sock, ev["messages.reaction"]));
+
+  for (const u of ev["chats.update"] ?? []) {
+    // unreadCount 0 = read on another device; positive values are deltas we already count ourselves
+    if (u.id && u.unreadCount === 0) {
+      const jid = await canonicalJid(sock, u.id);
+      await db.updateTable("wa_chats").set({ unread_count: 0 }).where("session_id", "=", session).where("jid", "=", jid).execute();
+      changed.add(jid);
+    }
+  }
+  for (const id of ev["chats.delete"] ?? []) {
+    const jid = await canonicalJid(sock, id);
+    await db.deleteFrom("wa_messages").where("session_id", "=", session).where("chat_jid", "=", jid).execute();
+    await db.deleteFrom("wa_chats").where("session_id", "=", session).where("jid", "=", jid).execute();
+    changed.add(jid);
+  }
+  const deleted = ev["messages.delete"];
+  if (deleted && "keys" in deleted) {
+    for (const key of deleted.keys) {
+      if (ignored(key.remoteJid) || !key.id) continue;
+      const jid = await canonicalJid(sock, key.remoteJid!, key.remoteJidAlt);
+      await db.deleteFrom("wa_messages").where("session_id", "=", session).where("chat_jid", "=", jid).where("id", "=", key.id).execute();
+      changed.add(jid);
+    }
+  }
+
+  if (changed.has(null)) inboxEvents.emit("change", { session, chat: null });
+  else for (const chat of changed) inboxEvents.emit("change", { session, chat });
+};
+
+/** Baileys `getMessage`: lets it re-send / decrypt retries and polls from what we stored. */
+export const getStoredMessage = (session: string) => async (key: WAMessageKey) => {
+  if (!key.id) return undefined;
+  const row = await db
+    .selectFrom("wa_messages")
+    .select("raw")
+    .where("session_id", "=", session)
+    .where("id", "=", key.id)
+    .executeTakeFirst();
+  return row ? (parseRaw(row.raw).message ?? undefined) : undefined;
+};
+
+export const deleteInboxData = async (session: string) => {
+  for (const table of ["wa_messages", "wa_chats", "wa_contacts"] as const) {
+    await db.deleteFrom(table).where("session_id", "=", session).execute();
+  }
+};

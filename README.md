@@ -4,10 +4,12 @@ A self-hosted, multi-session WhatsApp gateway with a web dashboard. Set it up wi
 
 - Multi-device, multi-session (many phone numbers on one server)
 - Web dashboard: link numbers by QR code or pairing code, manage users and API keys
+- Shared inbox: read and reply to chats from the browser, in real time
 - Team accounts with roles (owner, admin, member)
 - SQLite out of the box, or Postgres
 - Send text, images, videos, documents, audio, stickers and polls
-- Webhooks for incoming messages and session status
+- Webhooks for incoming messages and session status, with a live event monitor
+- Message history API and an audit log of who changed what
 
 📌 Also see: [wa-multi-session](https://github.com/mimamch/wa-multi-session)
 
@@ -80,6 +82,8 @@ curl -X POST http://localhost:5001/message/send-text \
 | `MEDIA_DIR`        | `./media` | Where media received for webhooks is saved                                        |
 | `WEBHOOK_BASE_URL` | _(empty)_ | Webhook base URL (see below)                                                      |
 | `KEY`              | _(empty)_ | v4-style API key, still accepted alongside dashboard keys                         |
+| `HISTORY_SYNC_DAYS` | `7`      | Inbox: days of chat history imported when a number is linked (`0` = none)       |
+| `INBOX_READ_RECEIPTS` | `false` | Inbox: send blue ticks to the sender when a chat is opened in the dashboard   |
 
 To use Postgres, add a `postgres` service to your compose file (see [docker-compose.yaml](docker-compose.yaml)) and set `DATABASE_URL`. Tables are created automatically on start.
 
@@ -116,11 +120,38 @@ All message endpoints take `session`, `to` (phone number like `628123456789`, or
 | `POST /message/send-audio`    | `audio_url`, `as_voice_note` (optional boolean)                    |
 | `POST /message/send-poll`     | `name`, `options` (2 to 12 strings), `selectable_count` (optional) |
 
+### History
+
+Chats and messages the gateway has stored (the same data as the [Inbox](#inbox)):
+
+| Method | Endpoint                                               | Query                                    |
+| ------ | ------------------------------------------------------ | ---------------------------------------- |
+| `GET`  | `/session/:session/chats`                              | `q` (search), `limit` (default 100)      |
+| `GET`  | `/session/:session/chats/:chat/messages`               | `limit` (default 50, max 500), `before`  |
+| `GET`  | `/session/:session/chats/:chat/messages/:id/media`     | Downloads the photo/video/audio/document |
+
+`:chat` is a phone number (`628123456789`) or a full JID (groups: `1203630…@g.us`). Messages come back oldest to newest with a `next_before` id: pass it as `before` to get the page before it (`null` when there is none).
+
 ### Profile
 
 `POST /profile` with `{ "session": "NAME", "target": "628123456789@s.whatsapp.net" }` returns the profile picture URL and status.
 
 ---
+
+## Inbox
+
+**Inbox** in the dashboard shows each session's chats like WhatsApp Web: search, unread counts, text, photos, videos, voice notes, documents, reactions, edits and deleted messages, with delivered/read ticks on your replies. New messages appear live.
+
+- Every team member (any role) can read and reply.
+- Attach photos, videos, audio or documents (up to 64 MB) with the paperclip, by pasting, or by dropping a file on the chat. Photos and videos go out with the typed text as caption.
+- When a number is linked, the last `HISTORY_SYNC_DAYS` days of history are imported. After that, everything the session sends or receives is stored.
+- Media is downloaded from WhatsApp the first time someone opens it and kept in `./data/inbox-media`.
+- Opening a chat does **not** send read receipts unless `INBOX_READ_RECEIPTS=true`.
+- Deleting a session also deletes its stored chats.
+
+## Audit log
+
+Admins can see **Audit log** in the dashboard: sign-ins (including failed ones), and who created or deleted sessions, users, API keys and webhooks, with the IP address. Actions done through the API are recorded under the API key's name.
 
 ## Webhooks
 
@@ -149,6 +180,8 @@ Every delivery is a JSON `POST`:
 - **Delivery log**: the last 7 days of deliveries, with payload and response, are visible in the dashboard and can be resent.
 
 `from`/`chat` can be a `…@lid` id on newer WhatsApp accounts. When it is, `from_alt`/`chat_alt` carry the phone-number JID if WhatsApp provides it. Media files are saved to `./media` and served at `/media/FILE_NAME`.
+
+**Events** in the dashboard shows the same payloads live as they happen, across all sessions, so you can see what your webhook will receive without a receiver. It keeps the last 200 events in memory.
 
 ### Legacy webhook (v4)
 

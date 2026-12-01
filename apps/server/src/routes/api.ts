@@ -1,9 +1,10 @@
 // Public HTTP API, kept path- and payload-compatible with v4.
 import type { AnyMessageContent } from "baileys";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import QRCode from "qrcode";
 import { z } from "zod";
+import { audit } from "../audit.ts";
 import { requireApiKey } from "../auth/index.ts";
 import { toJid } from "../whatsapp/jid.ts";
 import {
@@ -14,6 +15,7 @@ import {
   startSession,
   waitForQr,
 } from "../whatsapp/manager.ts";
+import { listChats, listMessages, mediaResponse } from "./inbox.ts";
 import { httpUrl, validate } from "./validate.ts";
 
 const sessionInfo = (id: string) => {
@@ -59,6 +61,14 @@ export const schemas = {
     options: z.array(z.string()).min(2).max(12).describe("2 to 12 answer options"),
     selectable_count: z.number().int().min(1).optional().describe("How many options a voter may pick (default 1)"),
   }),
+  chats: z.object({
+    q: z.string().trim().max(100).optional().describe("Search by name, phone number or JID"),
+    limit: z.coerce.number().int().min(1).max(500).default(100).describe("Max chats, most recent first"),
+  }),
+  messages: z.object({
+    limit: z.coerce.number().int().min(1).max(500).default(50).describe("Max messages per page"),
+    before: z.string().optional().describe("Message id from `next_before` of the previous page, to get older messages"),
+  }),
   profile: z.object({
     session,
     target: z
@@ -73,8 +83,9 @@ export const schemas = {
 /* ---------------------------------- /session --------------------------------- */
 
 
-const start = async (session: string) => {
-  const s = await startSession(session);
+const start = async (c: Context, session: string) => {
+  const s = await startSession(session); // throws if it already exists
+  await audit(c, "session.create", session);
   return waitForQr(s);
 };
 
@@ -82,18 +93,37 @@ export const sessionApi = new Hono()
   .use(requireApiKey)
   .get("/", (c) => c.json({ data: listSessions().map((s) => sessionInfo(s.id)) }))
   .post("/start", validate("json", schemas.session), async (c) => {
-    const qr = await start(c.req.valid("json").session);
+    const qr = await start(c, c.req.valid("json").session);
     return qr ? c.json({ qr }) : c.json({ data: { message: "Connected" } });
   })
   .get("/start", validate("query", schemas.session), async (c) => {
-    const qr = await start(c.req.valid("query").session);
+    const qr = await start(c, c.req.valid("query").session);
     if (!qr) return c.json({ data: { message: "Connected" } });
     return c.html(`<img src="${await QRCode.toDataURL(qr)}" alt="QR code" />`);
   })
   .all("/logout", async (c) => {
     const body = c.req.method === "GET" ? {} : await c.req.json().catch(() => ({}));
-    await deleteSession(c.req.query("session") || body.session || "");
+    const id = c.req.query("session") || body.session || "";
+    if (getSession(id)) await audit(c, "session.delete", id);
+    await deleteSession(id);
     return c.json({ data: "success" });
+  })
+  /* ---------- message history (what the inbox stores, see HISTORY_SYNC_DAYS) ---------- */
+  .get("/:session/chats", validate("query", schemas.chats), async (c) => {
+    const id = sessionInfo(c.req.param("session")).session;
+    return c.json({ data: await listChats(id, c.req.valid("query")) });
+  })
+  .get("/:session/chats/:chat/messages", validate("query", schemas.messages), async (c) => {
+    const id = sessionInfo(c.req.param("session")).session;
+    const jid = toJid(c.req.param("chat"));
+    const q = c.req.valid("query");
+    const base = `/session/${encodeURIComponent(id)}/chats/${encodeURIComponent(jid)}/messages`;
+    const data = await listMessages(id, jid, q, (msg) => `${base}/${encodeURIComponent(msg)}/media`);
+    return c.json({ data, next_before: data.length === q.limit ? data[0]!.id : null });
+  })
+  .get("/:session/chats/:chat/messages/:id/media", (c) => {
+    const id = sessionInfo(c.req.param("session")).session;
+    return mediaResponse(c, id, toJid(c.req.param("chat")), c.req.param("id"));
   })
   .get("/:session", (c) => {
     const info = sessionInfo(c.req.param("session"));
@@ -114,6 +144,7 @@ export const sessionApi = new Hono()
   .delete("/:session", async (c) => {
     const id = sessionInfo(c.req.param("session")).session;
     await deleteSession(id);
+    await audit(c, "session.delete", id);
     return c.json({
       success: true,
       message: `Session '${id}' deleted successfully`,
