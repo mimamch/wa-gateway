@@ -2,22 +2,26 @@
 import { EventEmitter } from "node:events";
 import {
   BufferJSON,
+  decryptPollVote,
   jidNormalizedUser,
+  updateMessageWithPollUpdate,
   WAMessageStubType,
+  proto,
   type BaileysEventMap,
-  type proto,
   type WAMessage,
   type WAMessageKey,
   type WASocket,
 } from "baileys";
 import { db } from "../db/index.ts";
 import { env } from "../env.ts";
-import { mediaInfo, messageText, messageType, RECEIPT_STATUSES } from "./message-info.ts";
+import { contentOf, mediaInfo, messageText, messageType, RECEIPT_STATUSES } from "./message-info.ts";
 
 /** `chat: null` = many chats changed (history import). The dashboard listens via SSE. */
 export const inboxEvents = new EventEmitter<{ change: [{ session: string; chat: string | null }] }>();
 
-export const parseRaw = (raw: string): WAMessage => JSON.parse(raw, BufferJSON.reviver);
+// Baileys' proto objects serialise bytes as base64 strings (their own toJSON); fromObject turns them back
+// into Buffers so poll secrets, media keys etc. work after a round trip through the database.
+export const parseRaw = (raw: string) => proto.WebMessageInfo.fromObject(JSON.parse(raw, BufferJSON.reviver)) as WAMessage;
 const stringify = (value: unknown) => JSON.stringify(value, BufferJSON.replacer);
 
 const ignored = (jid?: string | null) =>
@@ -43,7 +47,7 @@ const PREVIEW: Record<string, string> = {
   pollCreation: "📊 Poll",
   revoked: "🚫 Message deleted",
 };
-const previewOf = (type: string, text: string | null) => (type === "text" ? text : PREVIEW[type] && text ? `${PREVIEW[type]} · ${text}` : PREVIEW[type] ?? text ?? "Message");
+export const previewOf = (type: string, text: string | null) => (type === "text" ? text : PREVIEW[type] && text ? `${PREVIEW[type]} · ${text}` : PREVIEW[type] ?? text ?? "Message");
 
 const upsertContact = async (session: string, jid: string, fields: { name?: string | null; notify?: string | null }) => {
   const set = Object.fromEntries(Object.entries(fields).filter(([, v]) => v)) as { name?: string; notify?: string };
@@ -97,8 +101,9 @@ const storeMessage = async (session: string, sock: WASocket, m: WAMessage, isNew
   const remote = m.key.remoteJid;
   if (ignored(remote) || !m.key.id) return null;
   const type = messageType(m.message);
-  // protocol (edits/revokes arrive as messages.update), reactions (messages.reaction), key distribution, stubs
-  if (type === "unknown" || type === "protocol" || type === "reaction" || type === "senderKeyDistribution") return null;
+  // protocol (edits/revokes arrive as messages.update), reactions (messages.reaction), poll votes (applyPollVote),
+  // key distribution, stubs
+  if (["unknown", "protocol", "reaction", "pollUpdate", "encEventResponse", "senderKeyDistribution"].includes(type)) return null;
 
   const chat = await canonicalJid(sock, remote!, m.key.remoteJidAlt);
   const fromMe = Boolean(m.key.fromMe);
@@ -180,6 +185,53 @@ const applyUpdates = async (session: string, sock: WASocket, updates: BaileysEve
   return changed;
 };
 
+/**
+ * Baileys 7 no longer decrypts poll votes itself, so we do: the vote is encrypted with the poll's
+ * messageSecret and both the creator's and the voter's JID. Which form WhatsApp used (phone number or
+ * LID) isn't known up front, so every pair is tried; a wrong pair just fails the GCM check.
+ * @returns the poll's chat when a vote was recorded
+ */
+const applyPollVote = async (session: string, sock: WASocket, m: WAMessage) => {
+  const vote = contentOf(m.message)?.pollUpdateMessage;
+  const pollId = vote?.pollCreationMessageKey?.id;
+  if (!vote?.vote || !pollId) return null;
+  const row = await db
+    .selectFrom("wa_messages")
+    .select(["chat_jid", "raw"])
+    .where("session_id", "=", session)
+    .where("id", "=", pollId)
+    .executeTakeFirst();
+  if (!row) return null;
+  const poll = parseRaw(row.raw);
+  const pollEncKey = poll.message?.messageContextInfo?.messageSecret;
+  if (!pollEncKey) return null;
+
+  const me = [sock.user?.id, sock.user?.lid];
+  const authors = (key: WAMessageKey) =>
+    [...new Set((key.fromMe ? me : [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt])
+      .filter((j): j is string => !!j && !j.endsWith("@g.us"))
+      .map(jidNormalizedUser))];
+
+  for (const pollCreatorJid of authors(poll.key)) {
+    for (const voterJid of authors(m.key)) {
+      let decrypted;
+      try {
+        decrypted = decryptPollVote(vote.vote, { pollEncKey, pollCreatorJid, pollMsgId: pollId, voterJid });
+      } catch {
+        continue;
+      }
+      updateMessageWithPollUpdate(poll, {
+        pollUpdateMessageKey: m.key,
+        vote: decrypted,
+        senderTimestampMs: Number(vote.senderTimestampMs?.toString() ?? 0),
+      });
+      await updateMessage(session, row.chat_jid, pollId, { raw: stringify(poll) });
+      return row.chat_jid;
+    }
+  }
+  return null;
+};
+
 const applyReactions = async (session: string, sock: WASocket, reactions: BaileysEventMap["messages.reaction"]) => {
   const changed = new Set<string>();
   for (const { key, reaction } of reactions) {
@@ -242,7 +294,7 @@ export const persistEvents = async (session: string, sock: WASocket, ev: Partial
   }
   const upsert = ev["messages.upsert"];
   for (const m of upsert?.messages ?? []) {
-    const chat = await storeMessage(session, sock, m, upsert!.type === "notify");
+    const chat = (await storeMessage(session, sock, m, upsert!.type === "notify")) ?? (await applyPollVote(session, sock, m));
     if (chat) changed.add(chat);
   }
   if (ev["messages.update"]) add(await applyUpdates(session, sock, ev["messages.update"]));

@@ -130,7 +130,7 @@ Chats and messages the gateway has stored (the same data as the [Inbox](#inbox))
 | `GET`  | `/session/:session/chats/:chat/messages`               | `limit` (default 50, max 500), `before`  |
 | `GET`  | `/session/:session/chats/:chat/messages/:id/media`     | Downloads the photo/video/audio/document |
 
-`:chat` is a phone number (`628123456789`) or a full JID (groups: `1203630…@g.us`). Messages come back oldest to newest with a `next_before` id: pass it as `before` to get the page before it (`null` when there is none).
+Each message has `quoted` (the message it replies to), `location`, `contacts` and `poll` (with vote counts) when present, otherwise `null`. `:chat` is a phone number (`628123456789`) or a full JID (groups: `1203630…@g.us`). Messages come back oldest to newest with a `next_before` id: pass it as `before` to get the page before it (`null` when there is none).
 
 ### Profile
 
@@ -143,6 +143,8 @@ Chats and messages the gateway has stored (the same data as the [Inbox](#inbox))
 **Inbox** in the dashboard shows each session's chats like WhatsApp Web: search, unread counts, text, photos, videos, voice notes, documents, reactions, edits and deleted messages, with delivered/read ticks on your replies. New messages appear live.
 
 - Every team member (any role) can read and reply.
+- Start a chat with any number (✎ next to the search box). On a message: reply with a quote, react, copy, edit your own text messages (within 15 minutes) or delete them for everyone (within 2 days).
+- Locations, contact cards and polls (with live vote counts) are shown as cards. Contact pictures come from WhatsApp when the contact's privacy settings allow it.
 - Attach photos, videos, audio or documents (up to 64 MB) with the paperclip, by pasting, or by dropping a file on the chat. Photos and videos go out with the typed text as caption.
 - When a number is linked, the last `HISTORY_SYNC_DAYS` days of history are imported. After that, everything the session sends or receives is stored.
 - Media is downloaded from WhatsApp the first time someone opens it and kept in `./data/inbox-media`.

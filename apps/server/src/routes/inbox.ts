@@ -1,7 +1,14 @@
 // Dashboard inbox API (mounted under /rest/inbox, any logged-in user).
 import fs from "node:fs/promises";
 import path from "node:path";
-import { downloadMediaMessage, type AnyMessageContent } from "baileys";
+import {
+  downloadMediaMessage,
+  jidNormalizedUser,
+  WAMessageStubType,
+  type AnyMessageContent,
+  type BaileysEventMap,
+  type MiscMessageGenerationOptions,
+} from "baileys";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
@@ -11,8 +18,9 @@ import type { AuthEnv } from "../auth/index.ts";
 import { db } from "../db/index.ts";
 import { env } from "../env.ts";
 import { getConnectedSocket, getSession, logger, waEvents } from "../whatsapp/manager.ts";
-import { extensionFor } from "../whatsapp/message-info.ts";
-import { inboxEvents, parseRaw } from "../whatsapp/store.ts";
+import { toJid } from "../whatsapp/jid.ts";
+import { extensionFor, messageExtra, messageText, messageType } from "../whatsapp/message-info.ts";
+import { inboxEvents, parseRaw, persistEvents, previewOf } from "../whatsapp/store.ts";
 import { validate } from "./validate.ts";
 
 const phoneOf = (jid: string) => (jid.endsWith("@s.whatsapp.net") ? `+${jid.split("@")[0]}` : jid.split("@")[0]!);
@@ -114,6 +122,7 @@ export const listMessages = async (
       "reactions",
       "edited",
       "timestamp",
+      "raw",
     ])
     .where("session_id", "=", session)
     .where("chat_jid", "=", jid)
@@ -134,9 +143,54 @@ export const listMessages = async (
       eb.or([eb("timestamp", "<", cursor.timestamp), eb.and([eb("timestamp", "=", cursor.timestamp), eb("id", "<", before)])]),
     );
   }
-  const rows = await query.execute();
-  const names = await contactNames(session, [...new Set(rows.map((r) => r.sender_jid).filter((j): j is string => !!j))]);
-  return rows.reverse().map((r) => ({
+  const rows = (await query.execute()).reverse();
+  const extras = rows.map((r) => messageExtra(parseRaw(r.raw)));
+
+  // replies: show the quoted message as stored (it may have been edited or deleted since), else as quoted
+  const quotedIds = [...new Set(extras.map((e) => e.quoted?.id).filter((id): id is string => !!id))];
+  const quotedRows = new Map(
+    (quotedIds.length
+      ? await db
+          .selectFrom("wa_messages")
+          .select(["id", "from_me", "sender_jid", "sender_name", "type", "text"])
+          .where("session_id", "=", session)
+          .where("chat_jid", "=", jid)
+          .where("id", "in", quotedIds)
+          .execute()
+      : []
+    ).map((q) => [q.id, q]),
+  );
+  const user = getSession(session)?.sock.user;
+  const me = [user?.id, user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
+  const jids = [
+    ...rows.map((r) => r.sender_jid),
+    ...[...quotedRows.values()].map((q) => q.sender_jid),
+    ...extras.map((e) => e.quoted?.participant && jidNormalizedUser(e.quoted.participant)),
+  ];
+  const names = await contactNames(session, [...new Set(jids.filter((j): j is string => !!j))]);
+  const nameOf = (j: string, pushName?: string | null) => names.get(j) || pushName || phoneOf(j);
+
+  const quoteOf = (q: NonNullable<(typeof extras)[number]["quoted"]>) => {
+    const row = quotedRows.get(q.id);
+    if (row) {
+      return {
+        id: q.id,
+        fromMe: Boolean(row.from_me),
+        sender: row.from_me || !row.sender_jid ? null : nameOf(row.sender_jid, row.sender_name),
+        preview: previewOf(row.type, row.text),
+      };
+    }
+    const author = q.participant ? jidNormalizedUser(q.participant) : null;
+    const fromMe = !!author && me.includes(author);
+    return {
+      id: q.id,
+      fromMe,
+      sender: fromMe || !author ? null : nameOf(author),
+      preview: previewOf(messageType(q.message), messageText(q.message)),
+    };
+  };
+
+  return rows.map((r, i) => ({
     id: r.id,
     fromMe: Boolean(r.from_me),
     sender: r.sender_jid ? { jid: r.sender_jid, name: names.get(r.sender_jid) || r.sender_name || phoneOf(r.sender_jid) } : null,
@@ -147,8 +201,40 @@ export const listMessages = async (
     reactions: r.reactions ? (JSON.parse(r.reactions) as Record<string, string>) : {},
     edited: Boolean(r.edited),
     timestamp: r.timestamp,
+    quoted: extras[i]!.quoted ? quoteOf(extras[i]!.quoted!) : null,
+    location: extras[i]!.location,
+    contacts: extras[i]!.contacts,
+    poll: extras[i]!.poll,
   }));
 };
+
+const findMessage = async (session: string, jid: string, id: string) => {
+  const row = await db
+    .selectFrom("wa_messages")
+    .select(["raw", "from_me", "type", "timestamp"])
+    .where("session_id", "=", session)
+    .where("chat_jid", "=", jid)
+    .where("id", "=", id)
+    .executeTakeFirst();
+  if (!row) throw new HTTPException(404, { message: "Message not found" });
+  return { ...row, msg: parseRaw(row.raw) };
+};
+
+/** `quoted` = id of a stored message in this chat to reply to */
+const replyTo = async (session: string, jid: string, quoted?: string): Promise<MiscMessageGenerationOptions | undefined> =>
+  quoted ? { quoted: (await findMessage(session, jid, quoted)).msg } : undefined;
+
+/** Apply our own action to the store right away instead of waiting for WhatsApp to echo it back. */
+const echo = (session: string, ev: Partial<BaileysEventMap>) =>
+  persistEvents(session, getConnectedSocket(session), ev).catch((e) => console.error(`[${session}] echo failed`, e));
+
+// WhatsApp's own windows; outside them the phone ignores the request
+const EDIT_WINDOW_S = 15 * 60;
+const DELETE_WINDOW_S = 2 * 24 * 3600;
+
+// ponytail: in-memory per process, 6h; profile picture URLs from WhatsApp expire after a few days anyway
+const avatars = new Map<string, { url: string | null; at: number }>();
+const AVATAR_TTL = 6 * 3600_000;
 
 /** Media is downloaded from WhatsApp on first view, then served from disk. */
 export const mediaResponse = async (c: Context, session: string, jid: string, id: string) => {
@@ -224,11 +310,13 @@ export const inboxRest = new Hono<AuthEnv>()
 
   .post(
     "/:session/chats/:jid/messages",
-    validate("json", z.object({ text: z.string().trim().min(1).max(4096) })),
+    validate("json", z.object({ text: z.string().trim().min(1).max(4096), quoted: z.string().optional() })),
     async (c) => {
       const { session, jid } = c.req.param();
+      const { text, quoted } = c.req.valid("json");
+      const sock = getConnectedSocket(session);
       // the sent message comes back through messages.upsert and is stored like any other
-      const sent = await getConnectedSocket(session).sendMessage(jid, { text: c.req.valid("json").text });
+      const sent = await sock.sendMessage(jid, { text }, await replyTo(session, jid, quoted));
       return c.json({ id: sent?.key.id ?? null });
     },
   )
@@ -241,10 +329,13 @@ export const inboxRest = new Hono<AuthEnv>()
         throw new HTTPException(413, { message: `File is larger than ${MAX_UPLOAD / 1024 / 1024} MB` });
       },
     }),
-    validate("form", z.object({ file: z.file().max(MAX_UPLOAD), caption: z.string().trim().max(1024).optional() })),
+    validate(
+      "form",
+      z.object({ file: z.file().max(MAX_UPLOAD), caption: z.string().trim().max(1024).optional(), quoted: z.string().optional() }),
+    ),
     async (c) => {
       const { session, jid } = c.req.param();
-      const { file, caption } = c.req.valid("form");
+      const { file, caption, quoted } = c.req.valid("form");
       const sock = getConnectedSocket(session);
       const data = Buffer.from(await file.arrayBuffer());
       const mimetype = file.type || "application/octet-stream";
@@ -258,13 +349,88 @@ export const inboxRest = new Hono<AuthEnv>()
               ? { audio: data, mimetype }
               : { document: data, mimetype, fileName: file.name || "file", caption };
 
-      const sent = await sock.sendMessage(jid, content);
+      const sent = await sock.sendMessage(jid, content, await replyTo(session, jid, quoted));
       // cache what we just uploaded so the inbox never has to download it back from WhatsApp
       if (sent?.key.id) await cacheMedia(mediaPath(session, sent.key.id), data);
       if (kind === "audio" && caption) await sock.sendMessage(jid, { text: caption }); // audio can't carry a caption
       return c.json({ id: sent?.key.id ?? null });
     },
   )
+
+  .post(
+    "/:session/chats/:jid/messages/:id/react",
+    validate("json", z.object({ emoji: z.string().max(16).describe("empty string removes your reaction") })),
+    async (c) => {
+      const { session, jid, id } = c.req.param();
+      const { emoji } = c.req.valid("json");
+      const { msg } = await findMessage(session, jid, id);
+      await getConnectedSocket(session).sendMessage(jid, { react: { text: emoji, key: msg.key } });
+      await echo(session, { "messages.reaction": [{ key: msg.key, reaction: { text: emoji, key: { fromMe: true } } }] });
+      return c.json({ ok: true });
+    },
+  )
+
+  .post(
+    "/:session/chats/:jid/messages/:id/edit",
+    validate("json", z.object({ text: z.string().trim().min(1).max(4096) })),
+    async (c) => {
+      const { session, jid, id } = c.req.param();
+      const { text } = c.req.valid("json");
+      const m = await findMessage(session, jid, id);
+      if (!m.from_me || m.type !== "text") throw new HTTPException(400, { message: "Only your own text messages can be edited" });
+      if (Date.now() / 1000 - m.timestamp > EDIT_WINDOW_S) {
+        throw new HTTPException(400, { message: "Messages can only be edited within 15 minutes" });
+      }
+      await getConnectedSocket(session).sendMessage(jid, { text, edit: m.msg.key });
+      await echo(session, {
+        "messages.update": [{ key: m.msg.key, update: { message: { editedMessage: { message: { conversation: text } } } } }],
+      });
+      return c.json({ ok: true });
+    },
+  )
+
+  .post("/:session/chats/:jid/messages/:id/delete", async (c) => {
+    const { session, jid, id } = c.req.param();
+    const m = await findMessage(session, jid, id);
+    if (!m.from_me) throw new HTTPException(400, { message: "Only your own messages can be deleted for everyone" });
+    if (Date.now() / 1000 - m.timestamp > DELETE_WINDOW_S) {
+      throw new HTTPException(400, { message: "Messages can only be deleted for everyone within 2 days" });
+    }
+    await getConnectedSocket(session).sendMessage(jid, { delete: m.msg.key });
+    await echo(session, {
+      "messages.update": [{ key: m.msg.key, update: { message: null, messageStubType: WAMessageStubType.REVOKE } }],
+    });
+    return c.json({ ok: true });
+  })
+
+  /** New chat: is this number on WhatsApp, and under which JID? */
+  .get(
+    "/:session/lookup",
+    validate("query", z.object({ phone: z.string().regex(/^\+?[\d\s()-]{6,24}$/, "Enter a phone number with country code") })),
+    async (c) => {
+      const sock = getConnectedSocket(c.req.param("session"));
+      const [hit] = (await sock.onWhatsApp(toJid(c.req.valid("query").phone.replace(/[()]/g, "")))) ?? [];
+      if (!hit?.exists) throw new HTTPException(404, { message: "This number isn't on WhatsApp" });
+      return c.json({ jid: jidNormalizedUser(hit.jid) });
+    },
+  )
+
+  /** Redirects to the WhatsApp CDN; 404 when there's no (visible) picture. */
+  .get("/:session/avatar/:jid", async (c) => {
+    const { session, jid } = c.req.param();
+    const key = `${session}/${jid}`;
+    let hit = avatars.get(key);
+    if (!hit || Date.now() - hit.at > AVATAR_TTL) {
+      const live = getSession(session);
+      if (live?.status !== "connected") return c.body(null, 404);
+      // throws for "no picture" and privacy-hidden pictures alike
+      const url = (await live.sock.profilePictureUrl(jid, "preview", 5000).catch(() => null)) ?? null;
+      hit = { url, at: Date.now() };
+      avatars.set(key, hit);
+    }
+    c.header("cache-control", "private, max-age=3600");
+    return hit.url ? c.redirect(hit.url) : c.body(null, 404);
+  })
 
   .post("/:session/chats/:jid/read", async (c) => {
     const { session, jid } = c.req.param();

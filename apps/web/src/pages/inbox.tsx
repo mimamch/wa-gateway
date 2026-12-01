@@ -1,19 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
+  ChartColumnBig,
   Check,
   CheckCheck,
+  ChevronDown,
   CircleAlert,
   Clock,
+  Copy,
+  CornerUpLeft,
   Download,
   FileText,
   ImageOff,
   Inbox,
+  MapPin,
   MessageSquareDashed,
   Music,
   Paperclip,
+  Pencil,
   Search,
   SendHorizontal,
+  SquarePen,
+  Trash2,
+  UserRound,
   Users,
   X,
 } from "lucide-react";
@@ -21,16 +30,34 @@ import { useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type Re
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { api, call } from "@/api";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { initials } from "@/lib/helpers";
+import { ErrorMessage, formValues, initials } from "@/lib/helpers";
 
 type Chat = Awaited<ReturnType<typeof fetchChats>>[number];
 type Message = Awaited<ReturnType<typeof fetchMessages>>[number];
@@ -144,12 +171,19 @@ export const InboxPage = () => {
             </SelectContent>
           </Select>
         </div>
-        {session && <ChatList session={session} active={jid} onOpen={(c) => select({ c })} />}
+        {session && <ChatList session={session} connected={connected} active={jid} onOpen={(c) => select({ c })} />}
       </aside>
 
       <section className={cx("flex min-h-0 min-w-0 flex-1 flex-col", !jid && "hidden md:flex")}>
         {session && jid ? (
-          <Conversation key={`${session}/${jid}`} session={session} jid={jid} connected={connected} onBack={() => select({ c: null })} />
+          <Conversation
+            key={`${session}/${jid}`}
+            session={session}
+            jid={jid}
+            connected={connected}
+            onBack={() => select({ c: null })}
+            onOpenChat={(c) => select({ c })}
+          />
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 bg-muted/30 text-center text-sm text-muted-foreground">
             <MessageSquareDashed className="size-10 opacity-40" />
@@ -163,23 +197,92 @@ export const InboxPage = () => {
 
 /* -------------------------------- chat list -------------------------------- */
 
-const ChatAvatar = ({ chat, className }: { chat: Pick<Chat, "name" | "isGroup">; className?: string }) => (
-  <Avatar className={cx("size-10", className)}>
-    <AvatarFallback className="bg-primary/10 text-sm text-primary">
-      {chat.isGroup ? <Users className="size-4.5" /> : initials(chat.name.replace(/^\+/, ""))}
-    </AvatarFallback>
-  </Avatar>
-);
+/** Profile picture (lazy, so only visible rows ask WhatsApp for one) over the initials. */
+const ChatAvatar = ({ session, jid, name, isGroup }: { session: string; jid: string; name: string; isGroup: boolean }) => {
+  const [failed, setFailed] = useState(false);
+  return (
+    <Avatar className="relative size-10">
+      <AvatarFallback className="bg-primary/10 text-sm text-primary">
+        {isGroup ? <Users className="size-4.5" /> : initials(name.replace(/^\+/, ""))}
+      </AvatarFallback>
+      {!failed && (
+        <img
+          src={`/rest/inbox/${encodeURIComponent(session)}/avatar/${encodeURIComponent(jid)}`}
+          alt=""
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="absolute inset-0 size-full object-cover"
+        />
+      )}
+    </Avatar>
+  );
+};
 
-const ChatList = ({ session, active, onOpen }: { session: string; active: string | null; onOpen: (jid: string) => void }) => {
+const NewChatDialog = ({
+  session,
+  open,
+  onOpenChange,
+  onOpen,
+}: {
+  session: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpen: (jid: string) => void;
+}) => {
+  const lookup = useMutation({
+    mutationFn: (phone: string) => call(api.inbox[":session"].lookup.$get({ param: { session }, query: { phone } })),
+    onSuccess: ({ jid }) => {
+      onOpenChange(false);
+      lookup.reset();
+      onOpen(jid);
+    },
+  });
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        onOpenChange(o);
+        if (!o) lookup.reset();
+      }}
+    >
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>New chat</DialogTitle>
+          <DialogDescription>Message any WhatsApp number, with its country code.</DialogDescription>
+        </DialogHeader>
+        <form className="space-y-3" onSubmit={(e) => lookup.mutate(formValues(e).phone!)}>
+          <Input name="phone" required inputMode="tel" placeholder="628123456789" aria-label="Phone number" autoFocus />
+          <ErrorMessage error={lookup.error} />
+          <Button type="submit" className="w-full" disabled={lookup.isPending}>
+            {lookup.isPending && <Spinner />} Start chat
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+const ChatList = ({
+  session,
+  connected,
+  active,
+  onOpen,
+}: {
+  session: string;
+  connected: boolean;
+  active: string | null;
+  onOpen: (jid: string) => void;
+}) => {
   const [search, setSearch] = useState("");
+  const [starting, setStarting] = useState(false);
   const q = useDeferredValue(search.trim());
   const chats = useQuery({ queryKey: ["chats", session, q], queryFn: () => fetchChats(session, q) });
 
   return (
     <>
-      <div className="border-b p-3">
-        <div className="relative">
+      <div className="flex gap-2 border-b p-3">
+        <div className="relative flex-1">
           <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             value={search}
@@ -189,6 +292,17 @@ const ChatList = ({ session, active, onOpen }: { session: string; active: string
             aria-label="Search chats"
           />
         </div>
+        <Button
+          variant="outline"
+          size="icon"
+          disabled={!connected}
+          onClick={() => setStarting(true)}
+          aria-label="New chat"
+          title={connected ? "New chat" : "Connect this session to start chats"}
+        >
+          <SquarePen />
+        </Button>
+        <NewChatDialog session={session} open={starting} onOpenChange={setStarting} onOpen={onOpen} />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {!chats.data ? (
@@ -218,7 +332,7 @@ const ChatList = ({ session, active, onOpen }: { session: string; active: string
                     active === c.jid && "bg-muted",
                   )}
                 >
-                  <ChatAvatar chat={c} />
+                  <ChatAvatar session={session} jid={c.jid} name={c.name} isGroup={c.isGroup} />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline gap-2">
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">{c.name}</span>
@@ -250,20 +364,26 @@ const ChatList = ({ session, active, onOpen }: { session: string; active: string
 
 const PAGE = 50;
 
+type Draft = { mode: "reply" | "edit"; m: Message };
+
 const Conversation = ({
   session,
   jid,
   connected,
   onBack,
+  onOpenChat,
 }: {
   session: string;
   jid: string;
   connected: boolean;
   onBack: () => void;
+  onOpenChat: (jid: string) => void;
 }) => {
   const queryClient = useQueryClient();
   const [limit, setLimit] = useState(PAGE);
   const [file, setFile] = useState<File | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [deleting, setDeleting] = useState<Message | null>(null);
   const [dragging, setDragging] = useState(false);
   // same query as the unfiltered chat list (deduplicated), so header + unread stay live
   const chats = useQuery({ queryKey: ["chats", session, ""], queryFn: () => fetchChats(session, "") });
@@ -283,6 +403,34 @@ const Conversation = ({
     mutationFn: () => call(api.inbox[":session"].chats[":jid"].read.$post({ param: { session, jid } })),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["chats", session] }),
   });
+  // reactions/deletes come back over SSE like any other change; errors are the only thing to show here
+  const message = api.inbox[":session"].chats[":jid"].messages[":id"];
+  const react = useMutation({
+    mutationFn: ({ m, emoji }: { m: Message; emoji: string }) =>
+      call(message.react.$post({ param: { session, jid, id: m.id }, json: { emoji } })),
+    onError: (e) => toast.error(e.message),
+  });
+  const remove = useMutation({
+    mutationFn: (m: Message) => call(message.delete.$post({ param: { session, jid, id: m.id } })),
+    onError: (e) => toast.error(e.message),
+  });
+  const actions: Actions = {
+    connected,
+    onReply: (m) => setDraft({ mode: "reply", m }),
+    onEdit: (m) => setDraft({ mode: "edit", m }),
+    onDelete: setDeleting,
+    onReact: (m, emoji) => react.mutate({ m, emoji }),
+    onOpenChat,
+    onJump: (id) => {
+      const el = document.getElementById(`msg-${id}`);
+      if (!el) return void toast("That message is older than what's loaded. Load older messages to see it.");
+      el.scrollIntoView({ block: "center", behavior: "smooth" });
+      el.animate([{ backgroundColor: "color-mix(in oklch, var(--primary) 25%, transparent)" }, { backgroundColor: "transparent" }], {
+        duration: 1600,
+      });
+    },
+  };
+
   const unread = chat?.unread ?? 0;
   useEffect(() => {
     if (unread > 0) markRead.mutate();
@@ -296,7 +444,7 @@ const Conversation = ({
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [lastId, messages.data?.length, file]); // file: the attachment preview shrinks the list
+  }, [lastId, messages.data?.length, file, draft]); // file/draft: the bars above the composer shrink the list
 
   return (
     <div
@@ -324,7 +472,7 @@ const Conversation = ({
         <Button variant="ghost" size="icon" className="md:hidden" onClick={onBack} aria-label="Back to chats">
           <ArrowLeft />
         </Button>
-        <ChatAvatar chat={{ name, isGroup }} />
+        <ChatAvatar session={session} jid={jid} name={name} isGroup={isGroup} />
         <div className="min-w-0">
           <p className="truncate font-medium">{name}</p>
           <p className="truncate text-xs text-muted-foreground">
@@ -368,7 +516,7 @@ const Conversation = ({
               const newDay = !prev || dayStart(new Date(prev.timestamp * 1000)) !== dayStart(new Date(m.timestamp * 1000));
               const grouped = !newDay && prev?.fromMe === m.fromMe && prev?.sender?.jid === m.sender?.jid;
               return (
-                <div key={m.id}>
+                <div key={m.id} id={`msg-${m.id}`} className="rounded-lg">
                   {newDay && (
                     <div className="my-3 flex justify-center">
                       <span className="rounded-md bg-background/80 px-2.5 py-1 text-xs text-muted-foreground shadow-xs">
@@ -376,7 +524,7 @@ const Conversation = ({
                       </span>
                     </div>
                   )}
-                  <Bubble m={m} showSender={isGroup && !m.fromMe && !grouped} spaced={!grouped} />
+                  <Bubble m={m} showSender={isGroup && !m.fromMe && !grouped} spaced={!grouped} a={actions} />
                 </div>
               );
             })}
@@ -390,8 +538,27 @@ const Conversation = ({
         connected={connected}
         file={file}
         setFile={setFile}
+        draft={draft}
+        setDraft={setDraft}
         onSent={() => (pinned.current = true)}
       />
+
+      <AlertDialog open={!!deleting} onOpenChange={(open) => !open && setDeleting(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete for everyone?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The message is removed from this chat for everyone. They may already have read it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => deleting && remove.mutate(deleting)}>
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 };
@@ -449,15 +616,187 @@ const FALLBACK: Record<string, string> = {
   location: "📍 Location",
   liveLocation: "📍 Live location",
   contact: "👤 Contact card",
+  contactsArray: "👤 Contact cards",
   pollCreation: "📊 Poll",
 };
+const MEDIA_LABEL: Record<string, string> = {
+  image: "📷 Photo",
+  video: "🎥 Video",
+  audio: "🎤 Audio",
+  document: "📄 Document",
+  sticker: "Sticker",
+};
+/** One line describing a message, for the reply / edit bar. */
+const previewText = (m: Message) =>
+  m.text || (m.media && MEDIA_LABEL[m.media.kind]) || FALLBACK[m.type] || "Message";
 
-const Bubble = ({ m, showSender, spaced }: { m: Message; showSender: boolean; spaced: boolean }) => {
+type Actions = {
+  connected: boolean;
+  onReply: (m: Message) => void;
+  onEdit: (m: Message) => void;
+  onDelete: (m: Message) => void;
+  onReact: (m: Message, emoji: string) => void;
+  onJump: (id: string) => void;
+  onOpenChat: (jid: string) => void;
+};
+
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+// WhatsApp's windows (the server enforces the same)
+const age = (m: Message) => Date.now() / 1000 - m.timestamp;
+const canEdit = (m: Message) => m.fromMe && m.type === "text" && age(m) < 15 * 60;
+const canDelete = (m: Message) => m.fromMe && age(m) < 2 * 86400;
+
+const MessageMenu = ({ m, a }: { m: Message; a: Actions }) => (
+  <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <button
+        aria-label="Message actions"
+        className="absolute top-1 right-1 z-10 flex size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground opacity-0 shadow-xs transition-opacity group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 pointer-coarse:opacity-100"
+      >
+        <ChevronDown className="size-4" />
+      </button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align={m.fromMe ? "end" : "start"} className="w-56">
+      {a.connected && (
+        <>
+          <div className="flex justify-between gap-0.5 p-1">
+            {QUICK_REACTIONS.map((emoji) => (
+              <DropdownMenuItem
+                key={emoji}
+                aria-label={`React ${emoji}`}
+                className={cx("size-8 justify-center p-0 text-lg", m.reactions.me === emoji && "bg-accent")}
+                // same emoji again takes the reaction back, like on the phone
+                onSelect={() => a.onReact(m, m.reactions.me === emoji ? "" : emoji)}
+              >
+                {emoji}
+              </DropdownMenuItem>
+            ))}
+          </div>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => a.onReply(m)}>
+            <CornerUpLeft /> Reply
+          </DropdownMenuItem>
+        </>
+      )}
+      {m.text && (
+        <DropdownMenuItem
+          onSelect={() =>
+            navigator.clipboard.writeText(m.text!).then(
+              () => toast.success("Copied"),
+              () => toast.error("Couldn't copy"),
+            )
+          }
+        >
+          <Copy /> Copy text
+        </DropdownMenuItem>
+      )}
+      {a.connected && canEdit(m) && (
+        <DropdownMenuItem onSelect={() => a.onEdit(m)}>
+          <Pencil /> Edit
+        </DropdownMenuItem>
+      )}
+      {a.connected && canDelete(m) && (
+        <>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem variant="destructive" onSelect={() => a.onDelete(m)}>
+            <Trash2 /> Delete for everyone
+          </DropdownMenuItem>
+        </>
+      )}
+    </DropdownMenuContent>
+  </DropdownMenu>
+);
+
+const Quote = ({ q, onJump }: { q: NonNullable<Message["quoted"]>; onJump: (id: string) => void }) => (
+  <button
+    type="button"
+    onClick={() => onJump(q.id)}
+    className="block w-full min-w-0 rounded-md border-l-4 border-primary bg-foreground/5 px-2 py-1 text-left transition-colors hover:bg-foreground/10"
+  >
+    <span className="block truncate text-xs font-medium text-primary">{q.fromMe ? "You" : (q.sender ?? "")}</span>
+    <span className="line-clamp-2 text-xs text-muted-foreground">{q.preview}</span>
+  </button>
+);
+
+const LocationView = ({ loc }: { loc: NonNullable<Message["location"]> }) => (
+  <a
+    href={`https://www.google.com/maps/search/?api=1&query=${loc.latitude},${loc.longitude}`}
+    target="_blank"
+    rel="noreferrer"
+    className="flex items-center gap-3 rounded-lg border bg-background/60 p-2.5 transition-colors hover:bg-background"
+  >
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+      <MapPin className="size-5" />
+    </span>
+    <span className="min-w-0">
+      <span className="block truncate text-sm font-medium">{loc.name ?? "Location"}</span>
+      <span className="block truncate text-xs text-muted-foreground">
+        {loc.address ?? `${loc.latitude.toFixed(5)}, ${loc.longitude.toFixed(5)}`}
+      </span>
+    </span>
+  </a>
+);
+
+const ContactCard = ({ c, onOpenChat }: { c: NonNullable<Message["contacts"]>[number]; onOpenChat: (jid: string) => void }) => {
+  const digits = c.phones[0]?.replace(/\D/g, "");
+  return (
+    <div className="flex items-center gap-3 rounded-lg border bg-background/60 p-2.5">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        <UserRound className="size-5" />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium">{c.name}</span>
+        <span className="block truncate text-xs text-muted-foreground">{c.phones.join(", ") || "No phone number"}</span>
+      </span>
+      {digits && (
+        <Button size="sm" variant="outline" onClick={() => onOpenChat(`${digits}@s.whatsapp.net`)}>
+          Message
+        </Button>
+      )}
+    </div>
+  );
+};
+
+const PollView = ({ poll }: { poll: NonNullable<Message["poll"]> }) => {
+  const total = poll.options.reduce((n, o) => n + o.votes, 0);
+  return (
+    <div className="min-w-56 space-y-2.5">
+      <div>
+        <p className="flex items-center gap-1.5 font-medium">
+          <ChartColumnBig className="size-4 shrink-0 text-muted-foreground" />
+          {poll.name}
+        </p>
+        <p className="text-xs text-muted-foreground">{poll.multiple ? "Select one or more" : "Select one"}</p>
+      </div>
+      {poll.options.map((o, i) => (
+        <div key={i} className="space-y-1">
+          <div className="flex justify-between gap-3 text-sm">
+            <span>{o.name}</span>
+            <span className="text-muted-foreground tabular-nums">{o.votes}</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-foreground/10">
+            <div className="h-full rounded-full bg-primary" style={{ width: total ? `${(o.votes / total) * 100}%` : 0 }} />
+          </div>
+        </div>
+      ))}
+      <p className="text-xs text-muted-foreground">
+        {total} {total === 1 ? "vote" : "votes"}
+      </p>
+    </div>
+  );
+};
+
+const Bubble = ({ m, showSender, spaced, a }: { m: Message; showSender: boolean; spaced: boolean; a: Actions }) => {
   const sticker = m.media?.kind === "sticker";
   const reactions = Object.values(m.reactions);
+  const revoked = m.type === "revoked";
+  const rich = Boolean(m.location || m.contacts || m.poll);
+  // contact cards and polls carry their name as text too; the card already shows it
+  const text = m.contacts || m.poll ? null : m.text;
   return (
     <div className={cx("flex", m.fromMe ? "justify-end" : "justify-start", spaced && "pt-2")}>
-      <div className={cx("relative max-w-[85%] md:max-w-[70%]", reactions.length > 0 && "mb-3")}>
+      <div className={cx("group relative max-w-[85%] md:max-w-[70%]", reactions.length > 0 && "mb-3")}>
+        {!revoked && (a.connected || m.text) && <MessageMenu m={m} a={a} />}
         <div
           className={cx(
             "rounded-2xl px-3 py-2 text-sm shadow-xs",
@@ -469,20 +808,25 @@ const Bubble = ({ m, showSender, spaced }: { m: Message; showSender: boolean; sp
           )}
         >
           {showSender && m.sender && <p className="mb-0.5 text-xs font-medium text-primary">{m.sender.name}</p>}
-          {m.type === "revoked" ? (
+          {revoked ? (
             <p className="text-muted-foreground italic">This message was deleted</p>
           ) : (
             <div className="space-y-1.5">
+              {m.quoted && <Quote q={m.quoted} onJump={a.onJump} />}
               {m.media && <MediaView media={m.media} />}
-              {m.text ? (
-                <p className="wrap-break-word whitespace-pre-wrap">{m.text}</p>
+              {m.location && <LocationView loc={m.location} />}
+              {m.contacts?.map((c, i) => <ContactCard key={i} c={c} onOpenChat={a.onOpenChat} />)}
+              {m.poll && <PollView poll={m.poll} />}
+              {text ? (
+                <p className="wrap-break-word whitespace-pre-wrap">{text}</p>
               ) : (
-                !m.media && <p className="text-muted-foreground italic">{FALLBACK[m.type] ?? `Unsupported message (${m.type})`}</p>
+                !m.media &&
+                !rich && <p className="text-muted-foreground italic">{FALLBACK[m.type] ?? `Unsupported message (${m.type})`}</p>
               )}
             </div>
           )}
           <div className="mt-0.5 flex items-center justify-end gap-1 text-[11px] text-muted-foreground">
-            {m.edited && <span>edited</span>}
+            {m.edited && !revoked && <span>edited</span>}
             <span>{clock(m.timestamp)}</span>
             {m.fromMe && <Ticks status={m.status} />}
           </div>
@@ -537,6 +881,8 @@ const Composer = ({
   connected,
   file,
   setFile,
+  draft,
+  setDraft,
   onSent,
 }: {
   session: string;
@@ -544,10 +890,24 @@ const Composer = ({
   connected: boolean;
   file: File | null;
   setFile: (file: File | null) => void;
+  draft: Draft | null;
+  setDraft: (draft: Draft | null) => void;
   onSent: () => void;
 }) => {
   const [text, setText] = useState("");
   const picker = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const editing = draft?.mode === "edit";
+
+  // starting a reply/edit puts the cursor in the box; editing loads the old text
+  useEffect(() => {
+    if (draft?.mode === "edit") setText(draft.m.text ?? "");
+    if (draft) input.current?.focus();
+  }, [draft]);
+  const cancelDraft = () => {
+    if (editing) setText("");
+    setDraft(null);
+  };
   const preview = useObjectUrl(file);
   const kind = file ? attachmentKind(file.type) : null;
 
@@ -557,29 +917,35 @@ const Composer = ({
     setFile(f);
   };
 
+  const chat = api.inbox[":session"].chats[":jid"];
   const send = useMutation({
-    mutationFn: ({ body, file }: { body: string; file: File | null }) =>
-      file
-        ? call(
-            api.inbox[":session"].chats[":jid"].media.$post({
-              param: { session, jid },
-              form: { file, ...(body && { caption: body }) },
-            }),
-          )
-        : call(api.inbox[":session"].chats[":jid"].messages.$post({ param: { session, jid }, json: { text: body } })),
+    mutationFn: async ({ body, file, draft }: { body: string; file: File | null; draft: Draft | null }): Promise<unknown> => {
+      const quoted = draft?.mode === "reply" ? draft.m.id : undefined;
+      if (draft?.mode === "edit") {
+        return call(chat.messages[":id"].edit.$post({ param: { session, jid, id: draft.m.id }, json: { text: body } }));
+      }
+      return file
+        ? call(chat.media.$post({ param: { session, jid }, form: { file, ...(body && { caption: body }), ...(quoted && { quoted }) } }))
+        : call(chat.messages.$post({ param: { session, jid }, json: { text: body, quoted } }));
+    },
     onMutate: () => {
       onSent();
       setText("");
       setFile(null);
+      setDraft(null);
     },
     onError: (e, v) => {
       setText(v.body);
       setFile(v.file);
+      setDraft(v.draft);
       toast.error(e.message);
     },
   });
   const submit = () => {
-    if ((text.trim() || file) && !send.isPending) send.mutate({ body: text.trim(), file });
+    const body = text.trim();
+    if (send.isPending) return;
+    if (editing && body === (draft.m.text ?? "").trim()) return cancelDraft(); // nothing changed
+    if (body || (file && !editing)) send.mutate({ body, file: editing ? null : file, draft });
   };
 
   if (!connected) {
@@ -591,7 +957,21 @@ const Composer = ({
   }
   return (
     <div className="border-t">
-      {file && (
+      {draft && (
+        <div className="flex items-center gap-3 border-b bg-muted/40 px-3 py-2">
+          {editing ? <Pencil className="size-4 shrink-0 text-muted-foreground" /> : <CornerUpLeft className="size-4 shrink-0 text-muted-foreground" />}
+          <div className="min-w-0 flex-1 border-l-4 border-primary pl-2">
+            <p className="text-xs font-medium text-primary">
+              {editing ? "Edit message" : `Replying to ${draft.m.fromMe ? "yourself" : (draft.m.sender?.name ?? "message")}`}
+            </p>
+            <p className="truncate text-xs text-muted-foreground">{previewText(draft.m)}</p>
+          </div>
+          <Button variant="ghost" size="icon-sm" onClick={cancelDraft} aria-label={editing ? "Cancel editing" : "Cancel reply"}>
+            <X />
+          </Button>
+        </div>
+      )}
+      {file && !editing && (
         <div className="flex items-center gap-3 bg-muted/40 px-3 py-2">
           {preview && kind === "Photo" ? (
             <img src={preview} alt="" className="size-14 rounded-md object-cover" />
@@ -634,6 +1014,7 @@ const Composer = ({
           type="button"
           variant="ghost"
           size="icon-lg"
+          disabled={editing}
           onClick={() => picker.current?.click()}
           aria-label="Attach a file"
           title="Attach a photo, video, audio or document"
@@ -641,6 +1022,7 @@ const Composer = ({
           <Paperclip />
         </Button>
         <Textarea
+          ref={input}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -648,21 +1030,27 @@ const Composer = ({
               e.preventDefault();
               submit();
             }
+            if (e.key === "Escape" && draft) cancelDraft();
           }}
           onPaste={(e) => {
-            const pasted = e.clipboardData.files[0];
+            const pasted = !editing && e.clipboardData.files[0];
             if (pasted) {
               e.preventDefault();
               attach(pasted);
             }
           }}
           rows={1}
-          placeholder={file ? "Add a caption (optional)" : "Type a message"}
-          aria-label={file ? "Caption" : "Message"}
+          placeholder={editing ? "Edit message" : file ? "Add a caption (optional)" : "Type a message"}
+          aria-label={editing ? "Edited message" : file ? "Caption" : "Message"}
           className="max-h-40 min-h-10 resize-none"
         />
-        <Button type="submit" size="icon-lg" disabled={(!text.trim() && !file) || send.isPending} aria-label="Send">
-          {send.isPending ? <Spinner /> : <SendHorizontal />}
+        <Button
+          type="submit"
+          size="icon-lg"
+          disabled={(!text.trim() && !(file && !editing)) || send.isPending}
+          aria-label={editing ? "Save edit" : "Send"}
+        >
+          {send.isPending ? <Spinner /> : editing ? <Check /> : <SendHorizontal />}
         </Button>
       </form>
     </div>

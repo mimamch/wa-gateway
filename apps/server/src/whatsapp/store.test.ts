@@ -118,3 +118,58 @@ test("history paging walks every message once, even within one second", async ()
   assert.deepEqual(seen.toSorted(), ["p1", "p2", "p3", "p4", "p5"]);
   assert.equal(new Set(seen).size, 5);
 });
+
+test("inbox extras: poll votes, replies, locations, contact cards", async () => {
+  const { createCipheriv, createHash, createHmac, randomBytes } = await import("node:crypto");
+  const { proto } = await import("baileys");
+  const { listMessages } = await import("../routes/inbox.ts");
+  const jid = "628444@s.whatsapp.net";
+  const me = { user: { id: "628999:5@s.whatsapp.net", lid: "999:5@lid" } };
+  const sockMe = { ...(sock as object), ...me } as never;
+  const secret = randomBytes(32);
+
+  // same scheme as WhatsApp / Baileys' decryptPollVote, voter identified by LID
+  const encryptVote = (option: string, creator: string, voter: string, pollId: string) => {
+    const hmac = (key: Buffer, data: Buffer) => createHmac("sha256", key).update(data).digest();
+    const sign = Buffer.concat([Buffer.from(pollId), Buffer.from(creator), Buffer.from(voter), Buffer.from("Poll Vote"), Buffer.from([1])]);
+    const key = hmac(hmac(Buffer.alloc(32), secret), sign);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(`${pollId}\u0000${voter}`));
+    const plain = proto.Message.PollVoteMessage.encode({ selectedOptions: [createHash("sha256").update(option).digest()] }).finish();
+    return { encPayload: Buffer.concat([cipher.update(plain), cipher.final(), cipher.getAuthTag()]), encIv: iv };
+  };
+
+  const at = { messageTimestamp: now - 50 };
+  await persistEvents(S, sockMe, {
+    "messages.upsert": {
+      type: "notify",
+      messages: [
+        // a real proto instance, like Baileys emits: its bytes are stored as base64
+        proto.WebMessageInfo.fromObject(msg("poll1", { ...at, message: {
+          pollCreationMessageV3: { name: "Kirim kapan?", options: [{ optionName: "Pagi" }, { optionName: "Sore" }], selectableOptionsCount: 1 },
+          messageContextInfo: { messageSecret: secret },
+        } }, { remoteJid: jid })),
+        msg("vote1", { ...at, message: { pollUpdateMessage: {
+          pollCreationMessageKey: { id: "poll1", remoteJid: jid, fromMe: false },
+          vote: encryptVote("Sore", jid, "999@lid", "poll1"),
+          senderTimestampMs: 1,
+        } } }, { remoteJid: jid, fromMe: true }),
+        msg("r1", { ...at, message: { extendedTextMessage: { text: "Sore aja", contextInfo: {
+          stanzaId: "poll1", participant: jid, quotedMessage: { conversation: "stale copy" },
+        } } } }, { remoteJid: jid, fromMe: true }),
+        msg("loc1", { ...at, message: { locationMessage: { degreesLatitude: -6.2, degreesLongitude: 106.8, name: "Monas" } } }, { remoteJid: jid }),
+        msg("vc1", { ...at, message: { contactMessage: {
+          displayName: "Andi", vcard: "BEGIN:VCARD\nVERSION:3.0\nFN:Andi\nitem1.TEL;waid=628555:+62 855\nEND:VCARD",
+        } } }, { remoteJid: jid }),
+      ],
+    },
+  } as never);
+
+  const rows = await listMessages(S, jid, { limit: 10 }, (id) => id);
+  const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
+  assert.equal(byId.vote1, undefined, "votes are not shown as messages");
+  assert.deepEqual(byId.poll1!.poll, { name: "Kirim kapan?", multiple: false, options: [{ name: "Pagi", votes: 0 }, { name: "Sore", votes: 1 }] });
+  assert.deepEqual(byId.r1!.quoted, { id: "poll1", fromMe: false, sender: "Budi", preview: "📊 Poll · Kirim kapan?" });
+  assert.deepEqual(byId.loc1!.location, { latitude: -6.2, longitude: 106.8, name: "Monas", address: null });
+  assert.deepEqual(byId.vc1!.contacts, [{ name: "Andi", phones: ["+62 855"] }]);
+});

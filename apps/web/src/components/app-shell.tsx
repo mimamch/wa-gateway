@@ -56,15 +56,32 @@ export type Me = {
   role: "owner" | "admin" | "member";
 };
 
-const nav = [
-  { to: "/inbox", label: "Inbox", icon: InboxIcon, adminOnly: false },
-  { to: "/sessions", label: "Sessions", icon: Smartphone, adminOnly: false },
-  { to: "/events", label: "Events", icon: Activity, adminOnly: false },
-  { to: "/api-keys", label: "API Keys", icon: KeyRound, adminOnly: true },
-  { to: "/webhooks", label: "Webhooks", icon: Webhook, adminOnly: true },
-  { to: "/users", label: "Users", icon: Users, adminOnly: true },
-  { to: "/audit", label: "Audit log", icon: ScrollText, adminOnly: true },
+const navGroups = [
+  {
+    label: "Messaging",
+    items: [
+      { to: "/inbox", label: "Inbox", icon: InboxIcon, adminOnly: false },
+      { to: "/sessions", label: "Sessions", icon: Smartphone, adminOnly: false },
+      { to: "/events", label: "Events", icon: Activity, adminOnly: false },
+    ],
+  },
+  {
+    label: "Developers",
+    items: [
+      { to: "/api-keys", label: "API Keys", icon: KeyRound, adminOnly: true },
+      { to: "/webhooks", label: "Webhooks", icon: Webhook, adminOnly: true },
+    ],
+  },
+  {
+    label: "Administration",
+    items: [
+      { to: "/users", label: "Users", icon: Users, adminOnly: true },
+      { to: "/audit", label: "Audit log", icon: ScrollText, adminOnly: true },
+    ],
+  },
 ];
+
+const nav = navGroups.flatMap((g) => g.items);
 
 const UserMenu = ({ user }: { user: Me }) => {
   const queryClient = useQueryClient();
@@ -165,29 +182,35 @@ const AppSidebar = ({ user }: { user: Me }) => {
         </SidebarMenu>
       </SidebarHeader>
       <SidebarContent>
-        <SidebarGroup>
-          <SidebarGroupLabel>Workspace</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              {nav
-                .filter((n) => !n.adminOnly || user.role !== "member")
-                .map((n) => (
-                  <SidebarMenuItem key={n.to}>
-                    <SidebarMenuButton
-                      asChild
-                      isActive={pathname.startsWith(n.to)}
-                      tooltip={n.label}
-                    >
-                      <Link to={n.to} onClick={() => setOpenMobile(false)}>
-                        <n.icon />
-                        <span>{n.label}</span>
-                      </Link>
-                    </SidebarMenuButton>
-                  </SidebarMenuItem>
-                ))}
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
+        {navGroups.map((g) => {
+          const items = g.items.filter(
+            (n) => !n.adminOnly || user.role !== "member",
+          );
+          if (!items.length) return null;
+          return (
+            <SidebarGroup key={g.label}>
+              <SidebarGroupLabel>{g.label}</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {items.map((n) => (
+                    <SidebarMenuItem key={n.to}>
+                      <SidebarMenuButton
+                        asChild
+                        isActive={pathname.startsWith(n.to)}
+                        tooltip={n.label}
+                      >
+                        <Link to={n.to} onClick={() => setOpenMobile(false)}>
+                          <n.icon />
+                          <span>{n.label}</span>
+                        </Link>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  ))}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          );
+        })}
       </SidebarContent>
       <SidebarFooter>
         <SidebarMenu>
