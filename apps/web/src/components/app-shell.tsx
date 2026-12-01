@@ -49,6 +49,10 @@ import {
 } from "@/components/ui/sidebar";
 import { initials } from "@/lib/helpers";
 
+declare const __APP_VERSION__: string;
+
+const REPO = "mimamch/wa-gateway";
+
 export type Me = {
   id: string;
   name: string;
@@ -154,6 +158,15 @@ const UserMenu = ({ user }: { user: Me }) => {
         <DropdownMenuItem onClick={logout}>
           <LogOut /> Sign out
         </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <a
+          href={`https://github.com/${REPO}/releases`}
+          target="_blank"
+          rel="noreferrer"
+          className="block px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          WA Gateway v{__APP_VERSION__}
+        </a>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -222,8 +235,6 @@ const AppSidebar = ({ user }: { user: Me }) => {
     </Sidebar>
   );
 };
-
-const REPO = "mimamch/wa-gateway";
 
 const GitHubMark = () => (
   <svg viewBox="0 0 16 16" aria-hidden className="size-4" fill="currentColor">

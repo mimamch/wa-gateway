@@ -17,7 +17,11 @@ import { env } from "../env.ts";
 import { contentOf, mediaInfo, messageText, messageType, RECEIPT_STATUSES } from "./message-info.ts";
 
 /** `chat: null` = many chats changed (history import). The dashboard listens via SSE. */
-export const inboxEvents = new EventEmitter<{ change: [{ session: string; chat: string | null }] }>();
+export const inboxEvents = new EventEmitter<{
+  change: [{ session: string; chat: string | null }];
+  /** someone is typing / recording / online in a chat (not stored) */
+  presence: [{ session: string; chat: string; from: string; state: string }];
+}>();
 
 // Baileys' proto objects serialise bytes as base64 strings (their own toJSON); fromObject turns them back
 // into Buffers so poll secrets, media keys etc. work after a round trip through the database.
@@ -79,6 +83,8 @@ const touchChat = async (
         last_message_at: msg.ts,
         last_message: msg.preview,
         last_message_from_me: msg.fromMe ? 1 : 0,
+        archived: 0,
+        pinned: 0,
       })
       .onConflict((oc) => oc.columns(["session_id", "jid"]).doNothing())
       .execute();
@@ -265,10 +271,11 @@ const importHistory = async (session: string, sock: WASocket, h: BaileysEventMap
     if (ignored(c.id) || Number(c.conversationTimestamp ?? 0) < since) continue;
     const jid = await canonicalJid(sock, c.id!, (c as proto.IConversation).pnJid);
     const name = c.name || (c as proto.IConversation).displayName || null;
+    const state = { archived: c.archived ? 1 : 0, pinned: Number(c.pinned ?? 0) };
     await db
       .insertInto("wa_chats")
-      .values({ session_id: session, jid, name, unread_count: c.unreadCount ?? 0, last_message_at: 0, last_message: null, last_message_from_me: 0 })
-      .onConflict((oc) => oc.columns(["session_id", "jid"]).doUpdateSet({ unread_count: c.unreadCount ?? 0, ...(name && { name }) }))
+      .values({ session_id: session, jid, name, unread_count: c.unreadCount ?? 0, last_message_at: 0, last_message: null, last_message_from_me: 0, ...state })
+      .onConflict((oc) => oc.columns(["session_id", "jid"]).doUpdateSet({ unread_count: c.unreadCount ?? 0, ...state, ...(name && { name }) }))
       .execute();
   }
   // ponytail: one INSERT per message; batch it if large first-time syncs feel slow
@@ -300,12 +307,25 @@ export const persistEvents = async (session: string, sock: WASocket, ev: Partial
   if (ev["messages.update"]) add(await applyUpdates(session, sock, ev["messages.update"]));
   if (ev["messages.reaction"]) add(await applyReactions(session, sock, ev["messages.reaction"]));
 
-  for (const u of ev["chats.update"] ?? []) {
+  for (const u of [...(ev["chats.upsert"] ?? []), ...(ev["chats.update"] ?? [])]) {
+    if (!u.id || ignored(u.id)) continue;
+    const set: { unread_count?: number; archived?: number; pinned?: number } = {};
     // unreadCount 0 = read on another device; positive values are deltas we already count ourselves
-    if (u.id && u.unreadCount === 0) {
-      const jid = await canonicalJid(sock, u.id);
-      await db.updateTable("wa_chats").set({ unread_count: 0 }).where("session_id", "=", session).where("jid", "=", jid).execute();
-      changed.add(jid);
+    if (u.unreadCount === 0) set.unread_count = 0;
+    if ("archived" in u && u.archived != null) set.archived = u.archived ? 1 : 0;
+    if ("pinned" in u) set.pinned = Number(u.pinned ?? 0); // null = unpinned
+    if (!Object.keys(set).length) continue;
+    const jid = await canonicalJid(sock, u.id);
+    await db.updateTable("wa_chats").set(set).where("session_id", "=", session).where("jid", "=", jid).execute();
+    changed.add(jid);
+  }
+
+  for (const p of ev["presence.update"] ? [ev["presence.update"]] : []) {
+    if (ignored(p.id)) continue;
+    const chat = await canonicalJid(sock, p.id);
+    for (const [participant, data] of Object.entries(p.presences)) {
+      const from = await canonicalJid(sock, participant);
+      inboxEvents.emit("presence", { session, chat, from, state: data.lastKnownPresence });
     }
   }
   for (const id of ev["chats.delete"] ?? []) {

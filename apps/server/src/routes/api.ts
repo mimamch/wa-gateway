@@ -15,7 +15,7 @@ import {
   startSession,
   waitForQr,
 } from "../whatsapp/manager.ts";
-import { listChats, listMessages, mediaResponse } from "./inbox.ts";
+import { CHAT_FILTERS, listChats, listMessages, mediaResponse } from "./inbox.ts";
 import { httpUrl, validate } from "./validate.ts";
 
 const sessionInfo = (id: string) => {
@@ -63,7 +63,9 @@ export const schemas = {
   }),
   chats: z.object({
     q: z.string().trim().max(100).optional().describe("Search by name, phone number or JID"),
-    limit: z.coerce.number().int().min(1).max(500).default(100).describe("Max chats, most recent first"),
+    filter: z.enum(CHAT_FILTERS).default("all").describe("`archived` lists only archived chats; the others leave them out"),
+    limit: z.coerce.number().int().min(1).max(500).default(100).describe("Chats per page, most recent first (pinned chats come first on page one)"),
+    before: z.string().optional().describe("`next_before` from the previous page"),
   }),
   messages: z.object({
     limit: z.coerce.number().int().min(1).max(500).default(50).describe("Max messages per page"),
@@ -111,7 +113,8 @@ export const sessionApi = new Hono()
   /* ---------- message history (what the inbox stores, see HISTORY_SYNC_DAYS) ---------- */
   .get("/:session/chats", validate("query", schemas.chats), async (c) => {
     const id = sessionInfo(c.req.param("session")).session;
-    return c.json({ data: await listChats(id, c.req.valid("query")) });
+    const { chats, next } = await listChats(id, c.req.valid("query"));
+    return c.json({ data: chats, next_before: next });
   })
   .get("/:session/chats/:chat/messages", validate("query", schemas.messages), async (c) => {
     const id = sessionInfo(c.req.param("session")).session;

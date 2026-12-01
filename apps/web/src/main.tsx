@@ -69,7 +69,7 @@ const App = () => {
         )}
         {isAdmin && <Route path="/audit" element={<AuditPage />} />}
         <Route path="/account" element={<AccountPage user={data.user} />} />
-        <Route path="*" element={<Navigate to="/sessions" replace />} />
+        <Route path="*" element={<Navigate to="/inbox" replace />} />
       </Routes>
     </AppShell>
   );

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   ChartColumnBig,
@@ -12,12 +12,15 @@ import {
   Download,
   FileText,
   ImageOff,
+  Info,
   Inbox,
   MapPin,
   MessageSquareDashed,
   Music,
   Paperclip,
   Pencil,
+  Pin,
+  Play,
   Search,
   SendHorizontal,
   SquarePen,
@@ -55,15 +58,18 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTi
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Spinner } from "@/components/ui/spinner";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ErrorMessage, formValues, initials } from "@/lib/helpers";
 
-type Chat = Awaited<ReturnType<typeof fetchChats>>[number];
+type ChatFilter = "all" | "unread" | "groups" | "archived";
+type Chat = Awaited<ReturnType<typeof fetchChats>>["chats"][number];
 type Message = Awaited<ReturnType<typeof fetchMessages>>[number];
 
-const fetchChats = (session: string, q: string) =>
-  call(api.inbox[":session"].chats.$get({ param: { session }, query: { q: q || undefined } }));
+const fetchChats = (session: string, q: string, filter: ChatFilter, before?: string) =>
+  call(api.inbox[":session"].chats.$get({ param: { session }, query: { q: q || undefined, filter, before } }));
 const fetchMessages = (session: string, jid: string, limit: number) =>
   call(
     api.inbox[":session"].chats[":jid"].messages.$get({ param: { session, jid }, query: { limit: String(limit) } }),
@@ -105,8 +111,36 @@ const useInboxEvents = () => {
       queryClient.invalidateQueries({ queryKey: chat ? ["messages", session, chat] : ["messages", session] });
     });
     events.addEventListener("status", () => queryClient.invalidateQueries({ queryKey: ["sessions"] }));
+    events.addEventListener("presence", (e) => {
+      const { session, chat, from, state } = JSON.parse((e as MessageEvent).data) as Presence & { session: string; chat: string };
+      queryClient.setQueryData<Presence>(["presence", session, chat], { from, state, at: Date.now() });
+    });
     return () => events.close();
   }, [queryClient]);
+};
+
+type Presence = { from: string; state: string; at: number };
+const TYPING_MS = 25_000; // WhatsApp sends "paused" when they stop; this covers a missed one
+const ONLINE_MS = 150_000; // refreshed by the presence ping every minute
+
+/** Live typing / online state of a chat (pushed over SSE, never fetched). */
+const usePresence = (session: string, jid: string) => {
+  const { data } = useQuery<Presence | null>({
+    queryKey: ["presence", session, jid],
+    queryFn: () => null,
+    initialData: null,
+    staleTime: Infinity,
+  });
+  const [, rerender] = useState(0);
+  const age = data ? Date.now() - data.at : Infinity;
+  const typing = data && (data.state === "composing" || data.state === "recording") && age < TYPING_MS ? data : null;
+  const online = !!data && data.state !== "unavailable" && age < ONLINE_MS;
+  useEffect(() => {
+    if (!typing && !online) return;
+    const t = setTimeout(() => rerender((n) => n + 1), (typing ? TYPING_MS : ONLINE_MS) - age + 50);
+    return () => clearTimeout(t);
+  }, [typing, online, age]);
+  return { typing, online };
 };
 
 /* ---------------------------------- page ---------------------------------- */
@@ -198,12 +232,27 @@ export const InboxPage = () => {
 /* -------------------------------- chat list -------------------------------- */
 
 /** Profile picture (lazy, so only visible rows ask WhatsApp for one) over the initials. */
-const ChatAvatar = ({ session, jid, name, isGroup }: { session: string; jid: string; name: string; isGroup: boolean }) => {
+const ChatAvatar = ({
+  session,
+  jid,
+  name,
+  isGroup,
+  className,
+  textClassName,
+}: {
+  session: string;
+  jid: string;
+  name: string;
+  isGroup: boolean;
+  className?: string;
+  /** text size of the initials, for bigger avatars */
+  textClassName?: string;
+}) => {
   const [failed, setFailed] = useState(false);
   return (
-    <Avatar className="relative size-10">
-      <AvatarFallback className="bg-primary/10 text-sm text-primary">
-        {isGroup ? <Users className="size-4.5" /> : initials(name.replace(/^\+/, ""))}
+    <Avatar className={cx("relative size-10", className)}>
+      <AvatarFallback className={cx("bg-primary/10 text-sm text-primary", textClassName)}>
+        {isGroup ? <Users className={textClassName ? "size-1/3" : "size-4.5"} /> : initials(name.replace(/^\+/, ""))}
       </AvatarFallback>
       {!failed && (
         <img
@@ -275,9 +324,30 @@ const ChatList = ({
   onOpen: (jid: string) => void;
 }) => {
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<ChatFilter>("all");
   const [starting, setStarting] = useState(false);
   const q = useDeferredValue(search.trim());
-  const chats = useQuery({ queryKey: ["chats", session, q], queryFn: () => fetchChats(session, q) });
+  // ponytail: a change refetches every loaded page; fine for a few pages, use per-chat cache updates if it isn't
+  const chats = useInfiniteQuery({
+    queryKey: ["chats", session, "list", q, filter],
+    queryFn: ({ pageParam }) => fetchChats(session, q, filter, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next ?? undefined,
+  });
+  const list = chats.data?.pages.flatMap((p) => p.chats);
+
+  // infinite scroll: load the next page when the end of the list comes into view
+  const end = useRef<HTMLDivElement>(null);
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = chats;
+  useEffect(() => {
+    const el = end.current;
+    if (!el || !hasNextPage) return;
+    const io = new IntersectionObserver(([e]) => e?.isIntersecting && !isFetchingNextPage && fetchNextPage(), {
+      rootMargin: "300px",
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   return (
     <>
@@ -304,8 +374,19 @@ const ChatList = ({
         </Button>
         <NewChatDialog session={session} open={starting} onOpenChange={setStarting} onOpen={onOpen} />
       </div>
+      <div className="border-b px-3 py-2">
+        <Tabs value={filter} onValueChange={(v) => setFilter(v as ChatFilter)}>
+          <TabsList className="w-full">
+            {(["all", "unread", "groups", "archived"] as const).map((f) => (
+              <TabsTrigger key={f} value={f} className="text-xs capitalize">
+                {f}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </Tabs>
+      </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {!chats.data ? (
+        {!list ? (
           <div className="space-y-3 p-3">
             {[0, 1, 2, 3, 4].map((i) => (
               <div key={i} className="flex gap-3">
@@ -317,46 +398,60 @@ const ChatList = ({
               </div>
             ))}
           </div>
-        ) : chats.data.length === 0 ? (
+        ) : list.length === 0 ? (
           <p className="p-6 text-center text-sm text-muted-foreground">
-            {q ? "No chats match your search." : "No chats yet. New messages will appear here."}
+            {q
+              ? "No chats match your search."
+              : { all: "No chats yet. New messages will appear here.", unread: "You're all caught up.", groups: "No group chats.", archived: "No archived chats." }[filter]}
           </p>
         ) : (
           <ul>
-            {chats.data.map((c) => (
+            {list.map((c) => (
               <li key={c.jid}>
-                <button
-                  onClick={() => onOpen(c.jid)}
-                  className={cx(
-                    "flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/60",
-                    active === c.jid && "bg-muted",
-                  )}
-                >
-                  <ChatAvatar session={session} jid={c.jid} name={c.name} isGroup={c.isGroup} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium">{c.name}</span>
-                      <span className={cx("shrink-0 text-xs", c.unread ? "font-medium text-primary" : "text-muted-foreground")}>
-                        {listTime(c.lastMessageAt)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
-                        {c.lastMessageFromMe && <span className="text-foreground/70">You: </span>}
-                        {c.lastMessage ?? ""}
-                      </span>
-                      {c.unread > 0 && (
-                        <Badge className="h-5 min-w-5 rounded-full px-1.5 tabular-nums">{c.unread > 99 ? "99+" : c.unread}</Badge>
-                      )}
-                    </div>
-                  </div>
-                </button>
+                <ChatRow session={session} c={c} active={active === c.jid} onOpen={onOpen} />
               </li>
             ))}
+            <div ref={end} className="flex h-10 items-center justify-center">
+              {isFetchingNextPage && <Spinner className="text-muted-foreground" />}
+            </div>
           </ul>
         )}
       </div>
     </>
+  );
+};
+
+const ChatRow = ({ session, c, active, onOpen }: { session: string; c: Chat; active: boolean; onOpen: (jid: string) => void }) => {
+  const { typing } = usePresence(session, c.jid);
+  return (
+    <button
+      onClick={() => onOpen(c.jid)}
+      className={cx("flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-muted/60", active && "bg-muted")}
+    >
+      <ChatAvatar session={session} jid={c.jid} name={c.name} isGroup={c.isGroup} />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-2">
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{c.name}</span>
+          <span className={cx("shrink-0 text-xs", c.unread ? "font-medium text-primary" : "text-muted-foreground")}>
+            {listTime(c.lastMessageAt)}
+          </span>
+        </div>
+        <div className="flex items-center gap-2">
+          {typing ? (
+            <span className="min-w-0 flex-1 truncate text-sm text-primary">
+              {typing.state === "recording" ? "recording audio…" : "typing…"}
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+              {c.lastMessageFromMe && <span className="text-foreground/70">You: </span>}
+              {c.lastMessage ?? ""}
+            </span>
+          )}
+          {c.pinned && <Pin className="size-3.5 shrink-0 rotate-45 text-muted-foreground" aria-label="Pinned" />}
+          {c.unread > 0 && <Badge className="h-5 min-w-5 rounded-full px-1.5 tabular-nums">{c.unread > 99 ? "99+" : c.unread}</Badge>}
+        </div>
+      </div>
+    </button>
   );
 };
 
@@ -385,9 +480,29 @@ const Conversation = ({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [deleting, setDeleting] = useState<Message | null>(null);
   const [dragging, setDragging] = useState(false);
-  // same query as the unfiltered chat list (deduplicated), so header + unread stay live
-  const chats = useQuery({ queryKey: ["chats", session, ""], queryFn: () => fetchChats(session, "") });
-  const chat = chats.data?.find((c) => c.jid === jid);
+  const [infoOpen, setInfoOpen] = useState(false);
+  // under the ["chats", session] prefix, so SSE changes keep the header and unread count live
+  const { data: chat } = useQuery({
+    queryKey: ["chats", session, "one", jid],
+    queryFn: () => call(api.inbox[":session"].chats[":jid"].$get({ param: { session, jid } })),
+  });
+  const { typing, online } = usePresence(session, jid);
+
+  // ask WhatsApp for typing/online updates while this chat is open (and the tab visible)
+  useEffect(() => {
+    if (!connected) return;
+    const ping = () => {
+      if (document.visibilityState !== "visible") return;
+      call(api.inbox[":session"].chats[":jid"].presence.$post({ param: { session, jid } })).catch(() => {});
+    };
+    ping();
+    const t = setInterval(ping, 60_000);
+    document.addEventListener("visibilitychange", ping);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", ping);
+    };
+  }, [session, jid, connected]);
   const fallbackName = jid.endsWith("@s.whatsapp.net") ? `+${jid.split("@")[0]}` : jid.split("@")[0]!;
   const name = chat?.name ?? fallbackName;
   const isGroup = jid.endsWith("@g.us");
@@ -441,6 +556,8 @@ const Conversation = ({
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
   const lastId = messages.data?.at(-1)?.id;
+  const senderName = (from: string) =>
+    messages.data?.findLast((m) => m.sender?.jid === from)?.sender?.name ?? `+${from.split("@")[0]}`;
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
@@ -472,14 +589,40 @@ const Conversation = ({
         <Button variant="ghost" size="icon" className="md:hidden" onClick={onBack} aria-label="Back to chats">
           <ArrowLeft />
         </Button>
-        <ChatAvatar session={session} jid={jid} name={name} isGroup={isGroup} />
-        <div className="min-w-0">
-          <p className="truncate font-medium">{name}</p>
-          <p className="truncate text-xs text-muted-foreground">
-            {isGroup ? "Group" : chat?.phone && chat.phone !== name ? chat.phone : jid.endsWith("@lid") ? "Phone number hidden" : "WhatsApp"}
-          </p>
-        </div>
+        <button
+          type="button"
+          onClick={() => setInfoOpen(true)}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left"
+          aria-label="Chat info"
+        >
+          <ChatAvatar session={session} jid={jid} name={name} isGroup={isGroup} />
+          <div className="min-w-0">
+            <p className="truncate font-medium">{name}</p>
+            {typing ? (
+              <p className="truncate text-xs text-primary">
+                {isGroup ? `${senderName(typing.from)} is ` : ""}
+                {typing.state === "recording" ? "recording audio…" : "typing…"}
+              </p>
+            ) : (
+              <p className="truncate text-xs text-muted-foreground">
+                {isGroup
+                  ? "Group · tap for info"
+                  : online
+                    ? "online"
+                    : chat?.phone && chat.phone !== name
+                      ? chat.phone
+                      : jid.endsWith("@lid")
+                        ? "Phone number hidden"
+                        : "WhatsApp"}
+              </p>
+            )}
+          </div>
+        </button>
+        <Button variant="ghost" size="icon" onClick={() => setInfoOpen(true)} aria-label="Chat info" title="Chat info">
+          <Info />
+        </Button>
       </header>
+      <ChatInfo session={session} jid={jid} open={infoOpen} onOpenChange={setInfoOpen} onOpenChat={onOpenChat} />
 
       <div
         ref={scroller}
@@ -560,6 +703,165 @@ const Conversation = ({
         </AlertDialogContent>
       </AlertDialog>
     </div>
+  );
+};
+
+/* --------------------------------- chat info --------------------------------- */
+
+const InfoSection = ({ title, children }: { title: ReactNode; children: ReactNode }) => (
+  <section className="space-y-2 border-b px-5 py-4">
+    <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{title}</h3>
+    {children}
+  </section>
+);
+
+const ChatInfo = ({
+  session,
+  jid,
+  open,
+  onOpenChange,
+  onOpenChat,
+}: {
+  session: string;
+  jid: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onOpenChat: (jid: string) => void;
+}) => {
+  const info = useQuery({
+    queryKey: ["chat-info", session, jid],
+    queryFn: () => call(api.inbox[":session"].chats[":jid"].info.$get({ param: { session, jid } })),
+    enabled: open,
+  });
+  const d = info.data;
+  const visual = d?.media.filter((m) => m.kind === "image" || m.kind === "video") ?? [];
+  const files = d?.media.filter((m) => m.kind === "document" || m.kind === "audio") ?? [];
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="w-full gap-0 overflow-y-auto p-0 sm:max-w-md">
+        <SheetHeader className="items-center border-b px-5 py-6 text-center">
+          <ChatAvatar session={session} jid={jid} name={d?.name ?? ""} isGroup={jid.endsWith("@g.us")} className="mb-2 size-24" textClassName="text-3xl" />
+          <SheetTitle className="text-lg">{d?.name ?? " "}</SheetTitle>
+          <SheetDescription>
+            {d?.isGroup ? (d.group ? `Group · ${d.group.participants.length} members` : "Group") : (d?.phone ?? (jid.endsWith("@lid") ? "Phone number hidden" : ""))}
+          </SheetDescription>
+        </SheetHeader>
+
+        {!d ? (
+          info.error ? (
+            <div className="p-5">
+              <ErrorMessage error={info.error} />
+            </div>
+          ) : (
+            <Spinner className="mx-auto my-10 size-6 text-muted-foreground" />
+          )
+        ) : (
+          <>
+            {!d.isGroup && (
+              <InfoSection title="About">
+                <p className="text-sm whitespace-pre-wrap">{d.about ?? <span className="text-muted-foreground">Not available</span>}</p>
+                {d.phone && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => navigator.clipboard.writeText(d.phone!).then(() => toast.success("Number copied"))}
+                  >
+                    <Copy /> Copy number
+                  </Button>
+                )}
+              </InfoSection>
+            )}
+            {d.isGroup && d.group && (
+              <InfoSection title="Description">
+                <p className="text-sm whitespace-pre-wrap">
+                  {d.group.description || <span className="text-muted-foreground">No description</span>}
+                </p>
+                {d.group.createdAt && (
+                  <p className="text-xs text-muted-foreground">
+                    Created {new Date(d.group.createdAt * 1000).toLocaleDateString(undefined, { dateStyle: "long" })}
+                  </p>
+                )}
+              </InfoSection>
+            )}
+
+            <InfoSection title={`Media${d.media.length ? ` · ${d.media.length}` : ""}`}>
+              {!d.media.length ? (
+                <p className="text-sm text-muted-foreground">No photos, videos or documents stored for this chat.</p>
+              ) : (
+                <>
+                  {visual.length > 0 && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {visual.map((m) => (
+                        <a key={m.id} href={m.url} target="_blank" rel="noreferrer" className="relative block overflow-hidden rounded-md bg-muted">
+                          {m.kind === "image" ? (
+                            <img src={m.url} alt="" loading="lazy" className="aspect-square w-full object-cover" />
+                          ) : (
+                            <span className="flex aspect-square items-center justify-center text-muted-foreground">
+                              <Play className="size-6" />
+                            </span>
+                          )}
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  {files.map((m) => (
+                    <a key={m.id} href={m.url} className="flex items-center gap-3 rounded-md p-1.5 transition-colors hover:bg-muted">
+                      {m.kind === "audio" ? (
+                        <Music className="size-5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <FileText className="size-5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{m.name ?? (m.kind === "audio" ? "Audio" : "Document")}</span>
+                        <span className="block text-xs text-muted-foreground">{dayLabel(m.timestamp)}</span>
+                      </span>
+                      <Download className="size-4 shrink-0 text-muted-foreground" />
+                    </a>
+                  ))}
+                </>
+              )}
+            </InfoSection>
+
+            {d.isGroup && (
+              <InfoSection title={d.group ? `${d.group.participants.length} members` : "Members"}>
+                {!d.group ? (
+                  <p className="text-sm text-muted-foreground">Connect this session to see the members.</p>
+                ) : (
+                  <ul className="-mx-2">
+                    {d.group.participants.map((p) => (
+                      <li key={p.jid}>
+                        <button
+                          type="button"
+                          disabled={p.isMe}
+                          onClick={() => {
+                            onOpenChange(false);
+                            onOpenChat(p.jid);
+                          }}
+                          className="flex w-full items-center gap-3 rounded-md px-2 py-1.5 text-left transition-colors enabled:hover:bg-muted"
+                          title={p.isMe ? undefined : "Message"}
+                        >
+                          <ChatAvatar session={session} jid={p.jid} name={p.name ?? p.phone ?? "?"} isGroup={false} className="size-8" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm">{p.isMe ? "You" : (p.name ?? p.phone ?? p.jid.split("@")[0])}</span>
+                            {p.name && p.phone && !p.isMe && <span className="block truncate text-xs text-muted-foreground">{p.phone}</span>}
+                          </span>
+                          {p.admin && (
+                            <Badge variant="outline" className="shrink-0 text-xs">
+                              {p.admin === "superadmin" ? "Owner" : "Admin"}
+                            </Badge>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </InfoSection>
+            )}
+          </>
+        )}
+      </SheetContent>
+    </Sheet>
   );
 };
 

@@ -60,43 +60,100 @@ const contactNames = async (session: string, jids: string[]) => {
   return new Map(rows.filter((r) => r.name || r.notify).map((r) => [r.jid, (r.name || r.notify)!]));
 };
 
-type ChatQuery = { q?: string; limit?: number };
+export const CHAT_FILTERS = ["all", "unread", "groups", "archived"] as const;
+type ChatQuery = { q?: string; filter?: (typeof CHAT_FILTERS)[number]; limit?: number; before?: string };
 type MessageQuery = { limit: number; before?: string };
 
-export const listChats = async (session: string, { q, limit = 200 }: ChatQuery) => {
-  let query = db
+const chatColumns = [
+  "ch.jid",
+  "ch.name",
+  "ch.unread_count",
+  "ch.last_message_at",
+  "ch.last_message",
+  "ch.last_message_from_me",
+  "ch.archived",
+  "ch.pinned",
+  "ct.name as contact_name",
+  "ct.notify",
+] as const;
+
+const chatsQuery = (session: string) =>
+  db
     .selectFrom("wa_chats as ch")
     .leftJoin("wa_contacts as ct", (j) => j.onRef("ct.session_id", "=", "ch.session_id").onRef("ct.jid", "=", "ch.jid"))
-    .select([
-      "ch.jid",
-      "ch.name",
-      "ch.unread_count",
-      "ch.last_message_at",
-      "ch.last_message",
-      "ch.last_message_from_me",
-      "ct.name as contact_name",
-      "ct.notify",
-    ])
-    .where("ch.session_id", "=", session)
-    .orderBy("ch.last_message_at", "desc")
-    .limit(limit);
+    .select(chatColumns)
+    .where("ch.session_id", "=", session);
+
+type ChatRow = Awaited<ReturnType<ReturnType<typeof chatsQuery>["executeTakeFirstOrThrow"]>>;
+
+const chatView = (r: ChatRow) => ({
+  jid: r.jid,
+  name: r.contact_name || r.name || r.notify || phoneOf(r.jid),
+  phone: r.jid.endsWith("@s.whatsapp.net") ? phoneOf(r.jid) : null,
+  isGroup: r.jid.endsWith("@g.us"),
+  unread: r.unread_count,
+  lastMessage: r.last_message,
+  lastMessageFromMe: Boolean(r.last_message_from_me),
+  lastMessageAt: r.last_message_at,
+  archived: Boolean(r.archived),
+  pinned: r.pinned > 0,
+});
+
+/** Cursor = "<last_message_at>:<jid>" of the last chat on the previous page. */
+const chatCursor = (c: { lastMessageAt: number; jid: string }) => `${c.lastMessageAt}:${c.jid}`;
+
+/**
+ * Most recent first. Archived chats only show under the "archived" filter, like on the phone.
+ * Pinned chats come first on the first page; the rest is paged by (last_message_at, jid).
+ */
+export const listChats = async (session: string, { q, filter = "all", limit = 50, before }: ChatQuery) => {
+  let query = chatsQuery(session).where("ch.archived", "=", filter === "archived" ? 1 : 0);
+  if (filter === "unread") query = query.where("ch.unread_count", ">", 0);
+  if (filter === "groups") query = query.where("ch.jid", "like", "%@g.us");
   if (q) {
     const like = `%${q.toLowerCase()}%`;
     query = query.where((eb) =>
       eb.or((["ch.name", "ct.name", "ct.notify", "ch.jid"] as const).map((col) => eb(eb.fn("lower", [col]), "like", like))),
     );
   }
-  const rows = await query.execute();
-  return rows.map((r) => ({
-    jid: r.jid,
-    name: r.contact_name || r.name || r.notify || phoneOf(r.jid),
-    phone: r.jid.endsWith("@s.whatsapp.net") ? phoneOf(r.jid) : null,
-    isGroup: r.jid.endsWith("@g.us"),
-    unread: r.unread_count,
-    lastMessage: r.last_message,
-    lastMessageFromMe: Boolean(r.last_message_from_me),
-    lastMessageAt: r.last_message_at,
-  }));
+
+  const pinned = !before && filter !== "archived"
+    ? await query.where("ch.pinned", ">", 0).orderBy("ch.pinned", "desc").execute()
+    : [];
+  let rest = query.where("ch.pinned", "=", 0).orderBy("ch.last_message_at", "desc").orderBy("ch.jid", "desc").limit(limit);
+  if (before) {
+    const cut = before.indexOf(":");
+    const ts = Number(before.slice(0, cut));
+    const jid = before.slice(cut + 1);
+    if (cut < 1 || !Number.isFinite(ts)) throw new HTTPException(400, { message: "Invalid 'before' cursor" });
+    rest = rest.where((eb) =>
+      eb.or([eb("ch.last_message_at", "<", ts), eb.and([eb("ch.last_message_at", "=", ts), eb("ch.jid", "<", jid)])]),
+    );
+  }
+  const page = (await rest.execute()).map(chatView);
+  return {
+    chats: [...pinned.map(chatView), ...page],
+    next: page.length === limit ? chatCursor(page.at(-1)!) : null,
+  };
+};
+
+/** One chat, also for numbers you haven't talked to yet (new chat). */
+export const getChat = async (session: string, jid: string) => {
+  const row = await chatsQuery(session).where("ch.jid", "=", jid).executeTakeFirst();
+  if (row) return chatView(row);
+  const [contact] = [...(await contactNames(session, [jid])).values()];
+  return {
+    jid,
+    name: contact || phoneOf(jid),
+    phone: jid.endsWith("@s.whatsapp.net") ? phoneOf(jid) : null,
+    isGroup: jid.endsWith("@g.us"),
+    unread: 0,
+    lastMessage: null,
+    lastMessageFromMe: false,
+    lastMessageAt: 0,
+    archived: false,
+    pinned: false,
+  };
 };
 
 /** Newest `limit` messages (optionally older than message `before`), returned oldest first. */
@@ -208,6 +265,74 @@ export const listMessages = async (
   }));
 };
 
+const mediaUrl = (session: string, jid: string) => (id: string) =>
+  `/rest/inbox/${encodeURIComponent(session)}/media/${encodeURIComponent(jid)}/${encodeURIComponent(id)}`;
+
+/** Contact about text / group members (both need a connected session), plus shared media. */
+const chatInfo = async (session: string, jid: string) => {
+  const chat = await getChat(session, jid);
+  const live = getSession(session);
+  const sock = live?.status === "connected" ? live.sock : null;
+  const me = [sock?.user?.id, sock?.user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
+
+  const [about, meta] = await Promise.all([
+    !chat.isGroup && sock
+      ? sock
+          .fetchStatus(jid)
+          .then((r) => (r?.[0]?.status as { status?: string } | undefined)?.status || null)
+          .catch(() => null)
+      : null,
+    chat.isGroup && sock ? sock.groupMetadata(jid).catch(() => null) : null,
+  ]);
+
+  let group = null;
+  if (meta) {
+    const members = meta.participants.map((p) => ({
+      jid: jidNormalizedUser(p.id.endsWith("@lid") && p.phoneNumber ? p.phoneNumber : p.id),
+      lid: p.id.endsWith("@lid") ? jidNormalizedUser(p.id) : null,
+      admin: p.admin ?? null,
+    }));
+    const names = await contactNames(session, members.map((m) => m.jid));
+    const rank = (a: string | null) => (a === "superadmin" ? 0 : a === "admin" ? 1 : 2);
+    group = {
+      description: meta.desc ?? null,
+      createdAt: meta.creation ?? null,
+      participants: members
+        .map((m) => ({
+          jid: m.jid,
+          name: names.get(m.jid) ?? null,
+          phone: m.jid.endsWith("@s.whatsapp.net") ? phoneOf(m.jid) : null,
+          admin: m.admin,
+          isMe: me.includes(m.jid) || (!!m.lid && me.includes(m.lid)),
+        }))
+        .sort((a, b) => Number(b.isMe) - Number(a.isMe) || rank(a.admin) - rank(b.admin) || (a.name ?? "~").localeCompare(b.name ?? "~")),
+    };
+  }
+
+  const media = await db
+    .selectFrom("wa_messages")
+    .select(["id", "media_kind", "media_mime", "media_name", "timestamp"])
+    .where("session_id", "=", session)
+    .where("chat_jid", "=", jid)
+    .where("media_kind", "is not", null)
+    .where("media_kind", "!=", "sticker")
+    .orderBy("timestamp", "desc")
+    .limit(60)
+    .execute();
+  const url = mediaUrl(session, jid);
+  return {
+    ...chat,
+    about,
+    group,
+    media: media.map((m) => ({ id: m.id, kind: m.media_kind!, mime: m.media_mime, name: m.media_name, timestamp: m.timestamp, url: url(m.id) })),
+  };
+};
+
+// ponytail: the number shows "online" while someone has a chat open in the dashboard (pinged every minute),
+// like WhatsApp Web; WhatsApp only sends typing/online updates to clients that are online themselves.
+const onlineUntil = new Map<string, NodeJS.Timeout>();
+const ONLINE_GRACE_MS = 90_000;
+
 const findMessage = async (session: string, jid: string, id: string) => {
   const row = await db
     .selectFrom("wa_messages")
@@ -280,10 +405,14 @@ export const inboxRest = new Hono<AuthEnv>()
         void stream.writeSSE({ event: "change", data: JSON.stringify(e) });
       const onStatus = (session: string, status: string) =>
         void stream.writeSSE({ event: "status", data: JSON.stringify({ session, status }) });
+      const onPresence = (e: { session: string; chat: string; from: string; state: string }) =>
+        void stream.writeSSE({ event: "presence", data: JSON.stringify(e) });
       inboxEvents.on("change", onChange);
+      inboxEvents.on("presence", onPresence);
       waEvents.on("status", onStatus);
       stream.onAbort(() => {
         inboxEvents.off("change", onChange);
+        inboxEvents.off("presence", onPresence);
         waEvents.off("status", onStatus);
       });
       while (!stream.aborted) {
@@ -293,18 +422,27 @@ export const inboxRest = new Hono<AuthEnv>()
     }),
   )
 
-  .get("/:session/chats", validate("query", z.object({ q: z.string().trim().max(100).optional() })), async (c) =>
-    c.json(await listChats(c.req.param("session"), c.req.valid("query"))),
+  .get(
+    "/:session/chats",
+    validate(
+      "query",
+      z.object({
+        q: z.string().trim().max(100).optional(),
+        filter: z.enum(CHAT_FILTERS).default("all"),
+        before: z.string().optional(),
+      }),
+    ),
+    async (c) => c.json(await listChats(c.req.param("session"), c.req.valid("query"))),
   )
+
+  .get("/:session/chats/:jid", async (c) => c.json(await getChat(c.req.param("session"), c.req.param("jid"))))
 
   .get(
     "/:session/chats/:jid/messages",
     validate("query", z.object({ limit: z.coerce.number().int().min(1).max(500).default(50) })),
     async (c) => {
       const { session, jid } = c.req.param();
-      const url = (id: string) =>
-        `/rest/inbox/${encodeURIComponent(session)}/media/${encodeURIComponent(jid)}/${encodeURIComponent(id)}`;
-      return c.json(await listMessages(session, jid, c.req.valid("query"), url));
+      return c.json(await listMessages(session, jid, c.req.valid("query"), mediaUrl(session, jid)));
     },
   )
 
@@ -400,6 +538,25 @@ export const inboxRest = new Hono<AuthEnv>()
     await echo(session, {
       "messages.update": [{ key: m.msg.key, update: { message: null, messageStubType: WAMessageStubType.REVOKE } }],
     });
+    return c.json({ ok: true });
+  })
+
+  .get("/:session/chats/:jid/info", async (c) => c.json(await chatInfo(c.req.param("session"), c.req.param("jid"))))
+
+  /** Keeps typing/online updates for this chat coming while it's open in the dashboard. */
+  .post("/:session/chats/:jid/presence", async (c) => {
+    const { session, jid } = c.req.param();
+    const sock = getConnectedSocket(session);
+    if (!onlineUntil.has(session)) await sock.sendPresenceUpdate("available");
+    clearTimeout(onlineUntil.get(session));
+    onlineUntil.set(
+      session,
+      setTimeout(() => {
+        onlineUntil.delete(session);
+        getSession(session)?.sock.sendPresenceUpdate("unavailable").catch(() => {});
+      }, ONLINE_GRACE_MS).unref(),
+    );
+    await sock.presenceSubscribe(jid);
     return c.json({ ok: true });
   })
 

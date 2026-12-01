@@ -47,6 +47,8 @@ export interface DB {
     last_message_at: number;
     last_message: string | null;
     last_message_from_me: number;
+    archived: number;
+    pinned: number;
   };
   wa_messages: {
     session_id: string;

@@ -126,11 +126,11 @@ Chats and messages the gateway has stored (the same data as the [Inbox](#inbox))
 
 | Method | Endpoint                                               | Query                                    |
 | ------ | ------------------------------------------------------ | ---------------------------------------- |
-| `GET`  | `/session/:session/chats`                              | `q` (search), `limit` (default 100)      |
+| `GET`  | `/session/:session/chats`                              | `q` (search), `filter`, `limit`, `before` |
 | `GET`  | `/session/:session/chats/:chat/messages`               | `limit` (default 50, max 500), `before`  |
 | `GET`  | `/session/:session/chats/:chat/messages/:id/media`     | Downloads the photo/video/audio/document |
 
-Each message has `quoted` (the message it replies to), `location`, `contacts` and `poll` (with vote counts) when present, otherwise `null`. `:chat` is a phone number (`628123456789`) or a full JID (groups: `1203630…@g.us`). Messages come back oldest to newest with a `next_before` id: pass it as `before` to get the page before it (`null` when there is none).
+Each message has `quoted` (the message it replies to), `location`, `contacts` and `poll` (with vote counts) when present, otherwise `null`. `:chat` is a phone number (`628123456789`) or a full JID (groups: `1203630…@g.us`). Chats come back most recent first (pinned chats first), with a `next_before` cursor for the next page; `filter` is `all` (default, without archived chats), `unread`, `groups` or `archived`. Messages come back oldest to newest with a `next_before` id: pass it as `before` to get the page before it (`null` when there is none).
 
 ### Profile
 
@@ -144,6 +144,9 @@ Each message has `quoted` (the message it replies to), `location`, `contacts` an
 
 - Every team member (any role) can read and reply.
 - Start a chat with any number (✎ next to the search box). On a message: reply with a quote, react, copy, edit your own text messages (within 15 minutes) or delete them for everyone (within 2 days).
+- Filter chats by unread, groups or archived. Pinned and archived chats follow the phone. The list loads more as you scroll.
+- Click a chat's name for its info: about text or group description and members, and all photos, videos and documents shared in it.
+- See when someone is typing or recording, and when they're online. To receive this, the number shows as **online** while someone has a chat open in the inbox, the same as WhatsApp Web.
 - Locations, contact cards and polls (with live vote counts) are shown as cards. Contact pictures come from WhatsApp when the contact's privacy settings allow it.
 - Attach photos, videos, audio or documents (up to 64 MB) with the paperclip, by pasting, or by dropping a file on the chat. Photos and videos go out with the typed text as caption.
 - When a number is linked, the last `HISTORY_SYNC_DAYS` days of history are imported. After that, everything the session sends or receives is stored.

@@ -173,3 +173,48 @@ test("inbox extras: poll votes, replies, locations, contact cards", async () => 
   assert.deepEqual(byId.loc1!.location, { latitude: -6.2, longitude: 106.8, name: "Monas", address: null });
   assert.deepEqual(byId.vc1!.contacts, [{ name: "Andi", phones: ["+62 855"] }]);
 });
+
+test("chat list: filters, pinned first, archived apart, paging covers every chat once", async () => {
+  const { listChats } = await import("../routes/inbox.ts");
+  const S2 = "s2";
+  // 7 chats, two of them in the same second; one group
+  const jids = ["62801", "62802", "62803", "62804", "62805", "62806"].map((n) => `${n}@s.whatsapp.net`).concat("1203@g.us");
+  const msgs = jids.map((j, i) =>
+    msg(`c${i}`, { messageTimestamp: now - 1000 + (i === 3 ? 2 : i) * 10 }, { remoteJid: j, participant: j.endsWith("@g.us") ? "62899@s.whatsapp.net" : undefined }),
+  );
+  await persistEvents(S2, sock, { "messages.upsert": { type: "notify", messages: msgs } } as never);
+  // phone pins 62801 and archives 62802; then 62804 is read elsewhere
+  await persistEvents(S2, sock, { "chats.update": [{ id: jids[0], pinned: now }, { id: jids[1], archived: true }, { id: jids[3], unreadCount: 0 }] } as never);
+
+  const all = (await listChats(S2, { limit: 50 })).chats.map((c) => c.jid);
+  assert.equal(all[0], jids[0], "pinned chat first");
+  assert.ok(!all.includes(jids[1]), "archived chat hidden from all");
+  assert.equal(all.length, 6);
+  assert.deepEqual((await listChats(S2, { filter: "archived" })).chats.map((c) => c.jid), [jids[1]]);
+  assert.deepEqual((await listChats(S2, { filter: "groups" })).chats.map((c) => c.jid), ["1203@g.us"]);
+  assert.ok(!(await listChats(S2, { filter: "unread" })).chats.some((c) => c.jid === jids[3]));
+
+  const seen: string[] = [];
+  let before: string | undefined;
+  for (let i = 0; i < 10; i++) {
+    const page = await listChats(S2, { limit: 2, before });
+    seen.push(...page.chats.map((c) => c.jid));
+    if (!page.next) break;
+    before = page.next;
+  }
+  assert.deepEqual(seen.toSorted(), all.toSorted());
+
+  // unpinned again from the phone
+  await persistEvents(S2, sock, { "chats.update": [{ id: jids[0], pinned: null }] } as never);
+  assert.equal((await listChats(S2, {})).chats.find((c) => c.jid === jids[0])?.pinned, false);
+});
+
+test("presence updates are forwarded under the phone-number chat", async () => {
+  const { inboxEvents } = await import("./store.ts");
+  const got: unknown[] = [];
+  const on = (e: unknown) => got.push(e);
+  inboxEvents.on("presence", on);
+  await persistEvents(S, sock, { "presence.update": { id: "111@lid", presences: { "111@lid": { lastKnownPresence: "composing" } } } } as never);
+  inboxEvents.off("presence", on);
+  assert.deepEqual(got, [{ session: S, chat: PN, from: PN, state: "composing" }]);
+});

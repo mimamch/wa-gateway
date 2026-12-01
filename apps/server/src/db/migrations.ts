@@ -171,4 +171,12 @@ export const migrations: Record<string, Migration> = {
       await db.schema.createIndex("audit_log_recent").on("audit_log").column("created_at").execute();
     },
   },
+
+  "005_chat_state": {
+    async up(db: Kysely<any>) {
+      // mirrored from the phone (app state sync); pinned = unix seconds when pinned, 0 = not pinned
+      await db.schema.alterTable("wa_chats").addColumn("archived", "integer", (c) => c.notNull().defaultTo(0)).execute();
+      await db.schema.alterTable("wa_chats").addColumn("pinned", "integer", (c) => c.notNull().defaultTo(0)).execute();
+    },
+  },
 };
