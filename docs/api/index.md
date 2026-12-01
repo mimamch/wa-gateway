@@ -38,7 +38,7 @@ Errors use HTTP status codes and a `message`:
 
 | Status | When |
 | --- | --- |
-| `400` | Invalid input (`"Invalid input: expected string, received undefined field 'to' on json"`), or the session doesn't exist or isn't connected. |
+| `400` | Invalid input (`"Invalid input: expected string, received undefined field 'to' on json"`), the session doesn't exist or isn't connected, or the number isn't on WhatsApp (`"6281234567890 is not registered on WhatsApp"`). |
 | `401` | Missing or invalid API key. |
 | `404` | Unknown session or route. |
 | `500` | Something went wrong while talking to WhatsApp. |

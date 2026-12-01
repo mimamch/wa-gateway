@@ -8,6 +8,8 @@ All send endpoints are `POST` with a JSON body. They share these fields:
 | `to` | string | Phone number with country code (`6281234567890`), group id, or full JID. |
 | `is_group` | boolean | Optional. Set `true` when `to` is a group id. |
 
+Before sending, the gateway checks that a phone number is registered on WhatsApp and answers `400 6281234567890 is not registered on WhatsApp` if it isn't. Anything in `to` that isn't a number, group id or JID (a name, an email, a username) is rejected right away. WhatsApp usernames are not supported.
+
 The response contains the sent message. Its `key.id` is the message ID you'll see again in [`message.status`](/features/webhooks#events) webhooks:
 
 ```json

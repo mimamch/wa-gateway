@@ -1,12 +1,12 @@
 // Public HTTP API, kept path- and payload-compatible with v4.
-import type { AnyMessageContent } from "baileys";
+import type { AnyMessageContent, WASocket } from "baileys";
 import { Hono, type Context } from "hono";
 import { HTTPException } from "hono/http-exception";
 import QRCode from "qrcode";
 import { z } from "zod";
 import { audit } from "../audit.ts";
 import { requireApiKey } from "../auth/index.ts";
-import { toJid } from "../whatsapp/jid.ts";
+import { isValidRecipient, toJid } from "../whatsapp/jid.ts";
 import {
   deleteSession,
   getConnectedSocket,
@@ -34,7 +34,11 @@ const sessionInfo = (id: string) => {
 const session = z.string().min(1).describe("Session ID, as created in the dashboard or via /session/start");
 const base = z.object({
   session,
-  to: z.string().describe("Phone number with country code (628123456789), group id, or a full JID"),
+  to: z
+    .string()
+    .trim()
+    .refine(isValidRecipient, "Use a phone number with country code, a group id or a WhatsApp JID")
+    .describe("Phone number with country code (628123456789), group id, or a full JID"),
   is_group: z.boolean().optional().describe("Set true when `to` is a group id"),
 });
 const withText = base.extend({ text: z.string().describe("Message text / caption") });
@@ -158,6 +162,31 @@ export const sessionApi = new Hono()
 /* ---------------------------------- /message --------------------------------- */
 
 
+// ponytail: per-process cache; a number that joins WhatsApp is accepted again after an hour
+const registered = new Map<string, { exists: boolean; at: number }>();
+const KNOWN_FOR_MS = { yes: 24 * 3600_000, no: 3600_000 };
+
+/**
+ * Baileys "sends" to numbers that aren't on WhatsApp without any error (the message only reaches
+ * your own devices), so check first and answer with a clear 400.
+ */
+const assertOnWhatsApp = async (sock: WASocket, jid: string) => {
+  if (!jid.endsWith("@s.whatsapp.net")) return; // groups and LIDs exist by definition
+  let hit = registered.get(jid);
+  if (!hit || Date.now() - hit.at > (hit.exists ? KNOWN_FOR_MS.yes : KNOWN_FOR_MS.no)) {
+    try {
+      const [result] = (await sock.onWhatsApp(jid)) ?? [];
+      hit = { exists: Boolean(result?.exists), at: Date.now() };
+    } catch (error) {
+      console.warn(`[api] couldn't check ${jid} on WhatsApp, sending anyway:`, (error as Error).message);
+      return;
+    }
+    if (registered.size > 50_000) registered.clear();
+    registered.set(jid, hit);
+  }
+  if (!hit.exists) throw new HTTPException(400, { message: `${jid.split("@")[0]} is not registered on WhatsApp` });
+};
+
 const send = async (
   p: z.infer<typeof base>,
   content: AnyMessageContent,
@@ -165,6 +194,7 @@ const send = async (
 ) => {
   const sock = getConnectedSocket(p.session);
   const jid = toJid(p.to, p.is_group);
+  await assertOnWhatsApp(sock, jid);
   if (typingText) {
     // v4 behaviour: show "typing…" proportional to text length (max 5s) before sending
     await sock.sendPresenceUpdate("composing", jid);
