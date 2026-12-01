@@ -5,3 +5,5 @@ data/
 media/*
 !media/.gitkeep
 dist/
+docs/.vitepress/dist/
+docs/.vitepress/cache/

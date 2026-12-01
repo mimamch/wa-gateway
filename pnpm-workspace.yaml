@@ -1,5 +1,6 @@
 packages:
   - apps/*
+  - docs
 
 allowBuilds:
   better-sqlite3: true

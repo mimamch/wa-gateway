@@ -6,6 +6,7 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches ./patches
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
+COPY docs/package.json docs/
 
 # production dependencies of the server only
 FROM base AS deps

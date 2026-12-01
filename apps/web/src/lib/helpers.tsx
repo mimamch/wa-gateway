@@ -29,12 +29,14 @@ export const timeAgo = (iso: string) => {
   return rtf.format(Math.round(value), unit as Intl.RelativeTimeFormatUnit);
 };
 
+/** "Hannah (Support)" → "HS": first letter or digit of the first two words, punctuation skipped. */
 export const initials = (name: string) =>
   name
     .split(/\s+/)
-    .filter(Boolean)
+    .map((w) => w.match(/[\p{L}\p{N}]/u)?.[0])
+    .filter((c): c is string => !!c)
     .slice(0, 2)
-    .map((w) => w[0]!.toUpperCase())
+    .map((c) => c.toUpperCase())
     .join("") || "?";
 
 export const PageHeader = ({ title, description, action }: { title: string; description?: ReactNode; action?: ReactNode }) => (

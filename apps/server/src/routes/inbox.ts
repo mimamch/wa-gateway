@@ -399,8 +399,9 @@ export const mediaResponse = async (c: Context, session: string, jid: string, id
 
 export const inboxRest = new Hono<AuthEnv>()
   /** Server-sent events: { session, chat } whenever stored chats/messages change, plus session status. */
-  .get("/events", (c) =>
-    streamSSE(c, async (stream) => {
+  .get("/events", (c) => {
+    c.header("x-accel-buffering", "no"); // nginx would otherwise hold events back
+    return streamSSE(c, async (stream) => {
       const onChange = (e: { session: string; chat: string | null }) =>
         void stream.writeSSE({ event: "change", data: JSON.stringify(e) });
       const onStatus = (session: string, status: string) =>
@@ -419,8 +420,8 @@ export const inboxRest = new Hono<AuthEnv>()
         await stream.writeSSE({ event: "ping", data: "" }); // keeps proxies from closing an idle stream
         await stream.sleep(25_000);
       }
-    }),
-  )
+    });
+  })
 
   .get(
     "/:session/chats",

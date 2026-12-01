@@ -6,3 +6,5 @@ media/*
 !media/.gitkeep
 .env
 .git
+docs/*
+!docs/package.json

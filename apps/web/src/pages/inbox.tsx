@@ -249,10 +249,13 @@ const ChatAvatar = ({
   textClassName?: string;
 }) => {
   const [failed, setFailed] = useState(false);
+  const letters = initials(name);
+  // groups, and contacts known only by their number, get an icon instead of digits
+  const Icon = isGroup ? Users : /\p{L}/u.test(letters) ? null : UserRound;
   return (
     <Avatar className={cx("relative size-10", className)}>
       <AvatarFallback className={cx("bg-primary/10 text-sm text-primary", textClassName)}>
-        {isGroup ? <Users className={textClassName ? "size-1/3" : "size-4.5"} /> : initials(name.replace(/^\+/, ""))}
+        {Icon ? <Icon className={textClassName ? "size-1/3" : "size-4.5"} /> : letters}
       </AvatarFallback>
       {!failed && (
         <img

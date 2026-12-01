@@ -2,6 +2,10 @@
 
 A self-hosted, multi-session WhatsApp gateway with a web dashboard. Set it up with Docker, create your account in the browser, link your numbers, and send messages over a simple HTTP API.
 
+📖 **Documentation, screenshots and tutorials: [mimamch.github.io/wa-gateway](https://mimamch.github.io/wa-gateway/)**
+
+![The WA Gateway inbox](docs/public/screenshots/inbox-light.webp)
+
 - Multi-device, multi-session (many phone numbers on one server)
 - Web dashboard: link numbers by QR code or pairing code, manage users and API keys
 - Shared inbox: read and reply to chats from the browser, in real time
@@ -102,8 +106,8 @@ Interactive docs with every field and example are served by the gateway at **`/d
 | `GET`    | `/session`                       | List sessions and their status                       |
 | `POST`   | `/session/start`                 | Body `{ "session": "NAME" }`. Returns `{ qr }` to scan |
 | `GET`    | `/session/start?session=NAME`    | Same, but returns an HTML page with the QR image     |
-| `GET`    | `/session/:session`              | Session details ([docs](docs/GET_SESSION_DETAIL.md)) |
-| `DELETE` | `/session/:session`              | Log out and delete ([docs](docs/DELETE_SESSION.md))  |
+| `GET`    | `/session/:session`              | Session details ([docs](https://mimamch.github.io/wa-gateway/api/sessions#session-details)) |
+| `DELETE` | `/session/:session`              | Log out and delete ([docs](https://mimamch.github.io/wa-gateway/api/sessions#delete-a-session)) |
 | `GET`    | `/session/logout?session=NAME`   | Same as delete                                       |
 
 ### Messages
@@ -221,9 +225,10 @@ pnpm install
 pnpm dev       # API on :5001, dashboard with hot reload on http://localhost:5173
 pnpm test      # unit tests
 pnpm typecheck
+pnpm docs:dev  # documentation site (VitePress) on http://localhost:5173/wa-gateway/
 ```
 
-The repo is a pnpm monorepo: [apps/server](apps/server) (Hono + Baileys + Kysely, run directly by Node, no build step) and [apps/web](apps/web) (React + Vite dashboard, served by the server in production). The dashboard uses [shadcn/ui](https://ui.shadcn.com); add components with `pnpm dlx shadcn@latest add <name>` inside `apps/web`.
+The repo is a pnpm monorepo: [apps/server](apps/server) (Hono + Baileys + Kysely, run directly by Node, no build step) and [apps/web](apps/web) (React + Vite dashboard, served by the server in production). The documentation site lives in [docs](docs) and is published to GitHub Pages on every push to `master`. The dashboard uses [shadcn/ui](https://ui.shadcn.com); add components with `pnpm dlx shadcn@latest add <name>` inside `apps/web`.
 
 ## Need Help?
 

@@ -223,8 +223,9 @@ export const rest = new Hono<AuthEnv>()
 
   /* ------------------------------ monitor --------------------------- */
   /** SSE: the last events first, then live ones as they happen. */
-  .get("/monitor", (c) =>
-    streamSSE(c, async (stream) => {
+  .get("/monitor", (c) => {
+    c.header("x-accel-buffering", "no"); // nginx would otherwise hold events back
+    return streamSSE(c, async (stream) => {
       const send = (e: MonitorEvent) => void stream.writeSSE({ event: "event", id: String(e.id), data: JSON.stringify(e) });
       recentEvents.forEach(send);
       monitor.on("event", send);
@@ -233,8 +234,8 @@ export const rest = new Hono<AuthEnv>()
         await stream.writeSSE({ event: "ping", data: "" });
         await stream.sleep(25_000);
       }
-    }),
-  )
+    });
+  })
 
   /* ------------------------------ audit ----------------------------- */
   .get(

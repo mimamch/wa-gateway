@@ -8,7 +8,9 @@
     "build": "pnpm --filter web build",
     "start": "node apps/server/src/index.ts",
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test"
+    "test": "pnpm -r test",
+    "docs:dev": "pnpm --filter docs docs:dev",
+    "docs:build": "pnpm --filter docs docs:build"
   },
   "author": {
     "name": "mimamch",
