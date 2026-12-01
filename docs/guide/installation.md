@@ -25,6 +25,10 @@ services:
       - DATABASE_URL=      # optional, Postgres URL (empty = SQLite in ./data)
 ```
 
+::: tip Image and versions
+The image is published to Docker Hub (`mimamch/wa-gateway`) and GitHub (`ghcr.io/mimamch/wa-gateway`). Tags follow the version: `5` gets every v5 update, `5.0` only patches, `5.0.0` never changes, and `latest` is the newest stable release.
+:::
+
 ## 3. Start it
 
 ```bash
@@ -109,7 +113,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Database changes are applied automatically when the new version starts. Linked numbers stay linked.
+Database changes are applied automatically when the new version starts. Linked numbers stay linked. If you pinned a version (`:5.0.0`), change the tag in the compose file first.
 
 ## Running without Docker
 
