@@ -17,9 +17,23 @@ A self-hosted, multi-session WhatsApp gateway with a web dashboard. Set it up wi
 
 📌 Also see: [wa-multi-session](https://github.com/mimamch/wa-multi-session)
 
-💬 Or use the official WhatsApp Business API with [Notizy: AI Customer Service](https://notizy.id?utm_source=gh-wa-gateway)
-
 > ⚠️ This uses the unofficial WhatsApp Web protocol ([Baileys](https://github.com/WhiskeySockets/Baileys)). Sending bulk or unsolicited messages can get your number banned.
+
+### Need the official WhatsApp Business API instead?
+
+WA Gateway links your number as a device, like WhatsApp Web: free and self-hosted, but unofficial. If WhatsApp is a core channel for your business, **[Notizy](https://notizy.id?utm_source=gh-wa-gateway)** (an official Meta partner) runs on the **official WhatsApp Business API** and adds:
+
+- **AI agent** that answers customer chats and phone calls 24/7 from your own knowledge base, and hands over to your team when needed
+- **One inbox** for WhatsApp, Instagram and Messenger
+- **Broadcasts** with sent, delivered and read status
+- **API and integrations** (Shopify, Google Sheets, Zapier, HubSpot, payment gateways and more)
+
+| | WA Gateway | Notizy |
+| --- | --- | --- |
+| WhatsApp connection | Unofficial (linked device) | Official WhatsApp Business API |
+| Hosting | Your server | Managed cloud |
+| Price | Free, open source | Paid plans, [free trial](https://notizy.id?utm_source=gh-wa-gateway) |
+| Best for | Developers, internal tools, small volumes | Businesses that rely on WhatsApp for sales and support |
 
 ---
 

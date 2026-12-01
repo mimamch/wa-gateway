@@ -26,7 +26,7 @@ services:
 ```
 
 ::: tip Image and versions
-The image is published to Docker Hub (`mimamch/wa-gateway`) and GitHub (`ghcr.io/mimamch/wa-gateway`). Tags follow the version: `5` gets every v5 update, `5.0` only patches, `5.0.0` never changes, and `latest` is the newest stable release.
+The image is published to Docker Hub (`mimamch/wa-gateway`) and GitHub (`ghcr.io/mimamch/wa-gateway`). Tags follow the version: `5` gets every v5 update, `5.0` only patches, `5.0.0` never changes, and `latest` is the newest stable release. `edge` is built from every change on `master`, before it's released. Release notes are on [GitHub Releases](https://github.com/mimamch/wa-gateway/releases).
 :::
 
 ## 3. Start it

@@ -638,7 +638,7 @@ const Conversation = ({
         {!messages.data ? (
           <Spinner className="mx-auto mt-10 size-6 text-muted-foreground" />
         ) : (
-          <div className="mx-auto max-w-3xl space-y-1">
+          <div className="space-y-1">
             {messages.data.length >= limit && (
               <div className="pb-3 text-center">
                 <Button
@@ -1100,7 +1100,7 @@ const Bubble = ({ m, showSender, spaced, a }: { m: Message; showSender: boolean;
   const text = m.contacts || m.poll ? null : m.text;
   return (
     <div className={cx("flex", m.fromMe ? "justify-end" : "justify-start", spaced && "pt-2")}>
-      <div className={cx("group relative max-w-[85%] md:max-w-[70%]", reactions.length > 0 && "mb-3")}>
+      <div className={cx("group relative max-w-[85%] md:max-w-[min(70%,40rem)]", reactions.length > 0 && "mb-3")}>
         {!revoked && (a.connected || m.text) && <MessageMenu m={m} a={a} />}
         <div
           className={cx(
