@@ -3,13 +3,13 @@ name: Release
 # master:      release-please keeps a "Release PR" up to date (version bump + CHANGELOG from conventional commits).
 #              Merging it tags vX.Y.Z, creates the GitHub Release and publishes the image as X.Y.Z, X.Y, X and latest.
 #              Every other push to master publishes "edge".
-# development: publishes "development".
+# development: publishes "development". next: publishes "next" (pre-release testing).
 # PRs:         only check that the image builds.
 # Images go to Docker Hub (mimamch/wa-gateway) and GitHub (ghcr.io/mimamch/wa-gateway).
 
 on:
   push:
-    branches: ["master", "development"]
+    branches: ["master", "development", "next"]
   pull_request:
     branches: ["master", "development"]
 
