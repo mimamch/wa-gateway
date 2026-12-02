@@ -123,6 +123,13 @@ export const rest = new Hono<AuthEnv>()
 
   /* --------------------------- logged in ---------------------------- */
   .use(requireUser)
+  .patch("/me", validate("json", z.object({ name })), async (c) => {
+    const me = c.get("user");
+    const { name } = c.req.valid("json");
+    await db.updateTable("users").set({ name }).where("id", "=", me.id).execute();
+    await audit(c, "user.rename", `${me.name} → ${name}`);
+    return c.json({ ok: true });
+  })
   .post(
     "/me/password",
     validate("json", z.object({ currentPassword: z.string(), newPassword: password })),

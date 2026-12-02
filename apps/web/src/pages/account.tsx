@@ -1,4 +1,4 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { api, call } from "@/api";
 import type { Me } from "@/components/app-shell";
@@ -12,6 +12,14 @@ import { Spinner } from "@/components/ui/spinner";
 import { ErrorMessage, formValues, initials, PageHeader } from "@/lib/helpers";
 
 export const AccountPage = ({ user }: { user: Me }) => {
+  const queryClient = useQueryClient();
+  const rename = useMutation({
+    mutationFn: (v: Record<string, string>) => call(api.me.$patch({ json: { name: v.name! } })),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["status"] }); // the sidebar and this page read the name from there
+      toast.success("Name updated");
+    },
+  });
   const change = useMutation({
     mutationFn: (v: Record<string, string>) =>
       call(api.me.password.$post({ json: { currentPassword: v.currentPassword!, newPassword: v.newPassword! } })),
@@ -34,6 +42,28 @@ export const AccountPage = ({ user }: { user: Me }) => {
             <Badge variant="secondary" className="capitalize">
               {user.role}
             </Badge>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Name</CardTitle>
+            <CardDescription>How your team sees you in the dashboard.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={(e) => rename.mutate(formValues(e))}>
+              <FieldGroup>
+                <Field>
+                  <FieldLabel htmlFor="name">Name</FieldLabel>
+                  {/* key: picks up the saved name as the new default */}
+                  <Input key={user.name} id="name" name="name" defaultValue={user.name} required maxLength={100} autoComplete="name" />
+                </Field>
+                <ErrorMessage error={rename.error} />
+                <Button type="submit" className="w-fit" disabled={rename.isPending}>
+                  {rename.isPending && <Spinner />} Save name
+                </Button>
+              </FieldGroup>
+            </form>
           </CardContent>
         </Card>
 
