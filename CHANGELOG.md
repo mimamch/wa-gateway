@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.2.0](https://github.com/mimamch/wa-gateway/compare/v5.1.0...v5.2.0) (2026-12-02)
+
+
+### Features
+
+* **media:** optionally store media in S3-compatible storage ([77aa5b9](https://github.com/mimamch/wa-gateway/commit/77aa5b9611f475e0ea508dfc094210a987dccb89))
+* **media:** read media saved on disk before switching to S3 ([8a6e890](https://github.com/mimamch/wa-gateway/commit/8a6e890400431301fb9b85276876b63e40972a78))
+
 ## [5.1.0](https://github.com/mimamch/wa-gateway/compare/v5.0.1...v5.1.0) (2026-12-01)
 
 
