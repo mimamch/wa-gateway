@@ -18,6 +18,8 @@ const LABELS: Record<string, string> = {
   "auth.logout": "Signed out",
   "user.password_change": "Changed password",
   "user.create": "Added user",
+  "user.invite": "Invited user",
+  "user.invite_accept": "Accepted invite",
   "user.delete": "Removed user",
   "session.create": "Created session",
   "session.delete": "Deleted session",

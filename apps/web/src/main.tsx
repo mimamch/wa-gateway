@@ -7,7 +7,7 @@ import {
 import { ThemeProvider } from "next-themes";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes, useMatch } from "react-router";
 import { api, ApiError, call } from "@/api";
 import { AppShell } from "@/components/app-shell";
 import { Spinner } from "@/components/ui/spinner";
@@ -19,7 +19,7 @@ import { AuditPage } from "@/pages/audit";
 import { EventsPage } from "@/pages/events";
 import { ApiKeysPage } from "@/pages/api-keys";
 import { WebhooksPage } from "@/pages/webhooks";
-import { LoginPage, SetupPage } from "@/pages/auth";
+import { InvitePage, LoginPage, SetupPage } from "@/pages/auth";
 import { InboxPage } from "@/pages/inbox";
 import { SessionsPage } from "@/pages/sessions";
 import { UsersPage } from "@/pages/users";
@@ -36,10 +36,13 @@ const queryClient: QueryClient = new QueryClient({
 });
 
 const App = () => {
+  const invite = useMatch("/invite/:token");
   const { data, error } = useQuery({
     queryKey: ["status"],
     queryFn: () => call(api.status.$get()),
   });
+  // before the login check: whoever opens an invite link is signed out, or about to become someone else
+  if (invite) return <InvitePage token={invite.params.token!} />;
   if (error)
     return (
       <p className="p-8 text-destructive">

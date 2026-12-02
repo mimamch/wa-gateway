@@ -6,7 +6,7 @@ import { db, now, type DB } from "../db/index.ts";
 import { env } from "../env.ts";
 import { randomToken, sha256 } from "./crypto.ts";
 
-export type User = Omit<DB["users"], "password_hash">;
+export type User = Omit<DB["users"], "password_hash" | "invite_hash" | "invite_expires_at">;
 export type AuthEnv = { Variables: { user: User; actor: string } };
 
 const COOKIE = "wag_session";

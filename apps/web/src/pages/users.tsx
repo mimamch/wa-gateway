@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { Copy, Link2, Plus } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, call } from "@/api";
@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,10 +22,23 @@ const roleBadge = {
   member: "outline",
 } as const;
 
+const inviteUrl = (token: string) => `${location.origin}/invite/${token}`;
+
 export const UsersPage = ({ me }: { me: { id: string } }) => {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [link, setLink] = useState<string | null>(null);
   const users = useQuery({ queryKey: ["users"], queryFn: () => call(api.users.$get()) });
+
+  // the server only keeps a hash, so "copy link" mints a new one (and the old link stops working)
+  const relink = useMutation({
+    mutationFn: (id: string) => call(api.users[":id"].invite.$post({ param: { id } })),
+    onSuccess: ({ token }) => {
+      setLink(inviteUrl(token));
+      queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (e) => toast.error(e.message),
+  });
 
   const remove = useMutation({
     mutationFn: (id: string) => call(api.users[":id"].$delete({ param: { id } })),
@@ -43,7 +56,7 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
         description="Members can manage sessions. Admins can also manage users and API keys."
         action={
           <Button onClick={() => setOpen(true)}>
-            <Plus /> Add user
+            <Plus /> Invite user
           </Button>
         }
       />
@@ -80,21 +93,33 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
                     </div>
                   </TableCell>
                   <TableCell>
-                    <Badge variant={roleBadge[u.role]} className="capitalize">
-                      {u.role}
-                    </Badge>
+                    <div className="flex flex-wrap gap-1.5">
+                      <Badge variant={roleBadge[u.role]} className="capitalize">
+                        {u.role}
+                      </Badge>
+                      {u.invite && (
+                        <Badge variant="outline" className="text-muted-foreground">
+                          {u.invite.expiresAt && u.invite.expiresAt > new Date().toISOString() ? "Invited" : "Invite expired"}
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="hidden text-muted-foreground md:table-cell">{formatDate(u.created_at)}</TableCell>
-                  <TableCell className="pr-6 text-right">
+                  <TableCell className="pr-6 text-right whitespace-nowrap">
+                    {u.invite && (
+                      <Button variant="ghost" size="sm" disabled={relink.isPending} onClick={() => relink.mutate(u.id)}>
+                        <Link2 /> New link
+                      </Button>
+                    )}
                     {u.role !== "owner" && u.id !== me.id && (
                       <Confirm
-                        title={`Remove ${u.name}?`}
-                        description="They will be signed out and lose access to this gateway."
-                        action="Remove user"
+                        title={u.invite ? `Cancel the invite for ${u.name}?` : `Remove ${u.name}?`}
+                        description={u.invite ? "Their invite link stops working." : "They will be signed out and lose access to this gateway."}
+                        action={u.invite ? "Cancel invite" : "Remove user"}
                         onConfirm={() => remove.mutate(u.id)}
                       >
                         <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive">
-                          Remove
+                          {u.invite ? "Cancel" : "Remove"}
                         </Button>
                       </Confirm>
                     )}
@@ -106,22 +131,56 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
         </Card>
       )}
 
-      <AddUserDialog open={open} onOpenChange={setOpen} />
+      <InviteDialog open={open} onOpenChange={setOpen} onInvited={(token) => setLink(inviteUrl(token))} />
+      <InviteLinkDialog link={link} onClose={() => setLink(null)} />
     </>
   );
 };
 
-const AddUserDialog = ({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) => {
+const InviteLinkDialog = ({ link, onClose }: { link: string | null; onClose: () => void }) => (
+  <Dialog open={!!link} onOpenChange={(o) => !o && onClose()}>
+    <DialogContent className="sm:max-w-md">
+      <DialogHeader>
+        <DialogTitle>Invite link</DialogTitle>
+        <DialogDescription>
+          Send this link to them; they pick their own password. It works once, expires in 7 days, and is only shown now.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex gap-2">
+        <Input readOnly value={link ?? ""} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" aria-label="Invite link" />
+        <Button
+          onClick={() =>
+            navigator.clipboard.writeText(link!).then(
+              () => toast.success("Link copied"),
+              () => toast.error("Couldn't copy"),
+            )
+          }
+        >
+          <Copy /> Copy
+        </Button>
+      </div>
+    </DialogContent>
+  </Dialog>
+);
+
+const InviteDialog = ({
+  open,
+  onOpenChange,
+  onInvited,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onInvited: (token: string) => void;
+}) => {
   const queryClient = useQueryClient();
   const [role, setRole] = useState<"admin" | "member">("member");
   const create = useMutation({
-    mutationFn: (v: Record<string, string>) =>
-      call(api.users.$post({ json: { name: v.name!, email: v.email!, password: v.password!, role } })),
-    onSuccess: (_, v) => {
-      toast.success(`${v.name} added`);
+    mutationFn: (v: Record<string, string>) => call(api.users.$post({ json: { name: v.name!, email: v.email!, role } })),
+    onSuccess: ({ token }) => {
       queryClient.invalidateQueries({ queryKey: ["users"] });
       create.reset();
       onOpenChange(false);
+      onInvited(token);
     },
   });
 
@@ -129,8 +188,8 @@ const AddUserDialog = ({ open, onOpenChange }: { open: boolean; onOpenChange: (o
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Add user</DialogTitle>
-          <DialogDescription>Share the email and temporary password with them.</DialogDescription>
+          <DialogTitle>Invite user</DialogTitle>
+          <DialogDescription>You'll get a link to send them. They set their own password.</DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => create.mutate(formValues(e))}>
           <FieldGroup>
@@ -141,11 +200,6 @@ const AddUserDialog = ({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             <Field>
               <FieldLabel htmlFor="user-email">Email</FieldLabel>
               <Input id="user-email" name="email" type="email" required />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="user-password">Temporary password</FieldLabel>
-              <Input id="user-password" name="password" required minLength={8} autoComplete="off" />
-              <FieldDescription>They can change it under Account.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel>Role</FieldLabel>
@@ -161,7 +215,7 @@ const AddUserDialog = ({ open, onOpenChange }: { open: boolean; onOpenChange: (o
             </Field>
             <ErrorMessage error={create.error} />
             <Button type="submit" disabled={create.isPending}>
-              {create.isPending && <Spinner />} Add user
+              {create.isPending && <Spinner />} Create invite link
             </Button>
           </FieldGroup>
         </form>

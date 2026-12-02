@@ -6,7 +6,7 @@ import { streamSSE } from "hono/streaming";
 import { HTTPException } from "hono/http-exception";
 import QRCode from "qrcode";
 import { z } from "zod";
-import { hashPassword, verifyPassword } from "../auth/crypto.ts";
+import { hashPassword, randomToken, sha256, verifyPassword } from "../auth/crypto.ts";
 import {
   createApiKey,
   endLoginSession,
@@ -27,6 +27,23 @@ import { inboxRest } from "./inbox.ts";
 const email = z.string().trim().toLowerCase().email();
 const password = z.string().min(8, "Password must be at least 8 characters");
 const name = z.string().trim().min(1).max(100);
+
+const INVITE_DAYS = 7;
+/** Fresh invite token for a pending user; only its hash is stored, so the link can be shown once. */
+const newInvite = () => {
+  const token = randomToken();
+  return { token, invite_hash: sha256(token), invite_expires_at: new Date(Date.now() + INVITE_DAYS * 864e5).toISOString() };
+};
+const findInvite = async (token: string) => {
+  const user = await db
+    .selectFrom("users")
+    .select(["id", "name", "email"])
+    .where("invite_hash", "=", sha256(token))
+    .where("invite_expires_at", ">", now())
+    .executeTakeFirst();
+  if (!user) throw new HTTPException(404, { message: "This invite link is invalid or has expired" });
+  return user;
+};
 
 const sessionView = async (s: LiveSession, withQr = false) => ({
   id: s.id,
@@ -86,6 +103,21 @@ export const rest = new Hono<AuthEnv>()
     const user = await getCurrentUser(c);
     if (user) await audit(c, "auth.logout", null, user.email);
     await endLoginSession(c);
+    return c.json({ ok: true });
+  })
+  .get("/invite/:token", async (c) => {
+    const { name, email } = await findInvite(c.req.param("token"));
+    return c.json({ name, email });
+  })
+  .post("/invite/:token", validate("json", z.object({ password })), async (c) => {
+    const user = await findInvite(c.req.param("token"));
+    await db
+      .updateTable("users")
+      .set({ password_hash: await hashPassword(c.req.valid("json").password), invite_hash: null, invite_expires_at: null })
+      .where("id", "=", user.id)
+      .execute();
+    await audit(c, "user.invite_accept", null, user.email);
+    await startLoginSession(c, user.id);
     return c.json({ ok: true });
   })
 
@@ -182,35 +214,50 @@ export const rest = new Hono<AuthEnv>()
     c.json(
       await db
         .selectFrom("users")
-        .select(["id", "email", "name", "role", "created_at"])
+        .select(["id", "email", "name", "role", "created_at", "password_hash", "invite_expires_at"])
         .orderBy("created_at")
-        .execute(),
+        .execute()
+        .then((rows) =>
+          rows.map(({ password_hash, invite_expires_at, ...u }) => ({
+            ...u,
+            // null = active; otherwise when the pending invite expires
+            invite: password_hash ? null : { expiresAt: invite_expires_at },
+          })),
+        ),
     ),
   )
   .post(
     "/users",
     requireAdmin,
-    validate("json", z.object({ name, email, password, role: z.enum(["admin", "member"]) })),
+    validate("json", z.object({ name, email, role: z.enum(["admin", "member"]) })),
     async (c) => {
       const p = c.req.valid("json");
       if (await db.selectFrom("users").select("id").where("email", "=", p.email).executeTakeFirst()) {
         throw new HTTPException(409, { message: "Email is already used" });
       }
+      const { token, ...invite } = newInvite();
       await db
         .insertInto("users")
-        .values({
-          id: randomUUID(),
-          name: p.name,
-          email: p.email,
-          password_hash: await hashPassword(p.password),
-          role: p.role,
-          created_at: now(),
-        })
+        .values({ id: randomUUID(), name: p.name, email: p.email, password_hash: "", role: p.role, created_at: now(), ...invite })
         .execute();
-      await audit(c, "user.create", `${p.email} (${p.role})`);
-      return c.json({ ok: true });
+      await audit(c, "user.invite", `${p.email} (${p.role})`);
+      return c.json({ token });
     },
   )
+  /** New link for a pending invite (lost or expired); the old one stops working. */
+  .post("/users/:id/invite", requireAdmin, async (c) => {
+    const { token, ...invite } = newInvite();
+    const row = await db
+      .updateTable("users")
+      .set(invite)
+      .where("id", "=", c.req.param("id"))
+      .where("password_hash", "=", "")
+      .returning("email")
+      .executeTakeFirst();
+    if (!row) throw new HTTPException(404, { message: "No pending invite for this user" });
+    await audit(c, "user.invite", row.email);
+    return c.json({ token });
+  })
   .delete("/users/:id", requireAdmin, async (c) => {
     const target = await db.selectFrom("users").select(["id", "email", "role"]).where("id", "=", c.req.param("id")).executeTakeFirst();
     if (!target) throw new HTTPException(404, { message: "User not found" });

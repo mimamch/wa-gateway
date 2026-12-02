@@ -179,4 +179,12 @@ export const migrations: Record<string, Migration> = {
       await db.schema.alterTable("wa_chats").addColumn("pinned", "integer", (c) => c.notNull().defaultTo(0)).execute();
     },
   },
+
+  "006_user_invites": {
+    async up(db: Kysely<any>) {
+      // an invited user has password_hash "" (can't sign in) until they open the link and pick a password
+      await db.schema.alterTable("users").addColumn("invite_hash", "text").execute();
+      await db.schema.alterTable("users").addColumn("invite_expires_at", "text").execute();
+    },
+  },
 };
