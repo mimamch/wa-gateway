@@ -9,6 +9,8 @@ docker compose up -d
 
 Database migrations run automatically on start. Linked numbers stay linked.
 
+When a new stable release is out, admins see **Update available** in the profile menu (bottom left) of the dashboard, linking to its release notes. The check asks GitHub twice a day; set `UPDATE_CHECK=false` to turn it off. It only notifies: to update automatically, use a tool like [Watchtower](https://containrrr.dev/watchtower/).
+
 ## From v4
 
 v5 is a rewrite with a dashboard, accounts and a database, but the v4 HTTP API keeps working. To upgrade an existing v4 installation:

@@ -28,6 +28,7 @@ import { monitor, recentEvents, type MonitorEvent } from "../webhook.ts";
 import { validate } from "./validate.ts";
 import { webhooksRest } from "./webhooks.ts";
 import { inboxRest } from "./inbox.ts";
+import { latestRelease } from "../update.ts";
 
 const email = z.string().trim().toLowerCase().email();
 const password = z.string().min(8, "Password must be at least 8 characters");
@@ -341,6 +342,9 @@ export const rest = new Hono<AuthEnv>()
       }
     });
   })
+
+  /* ------------------------------ updates --------------------------- */
+  .get("/update", requireAdmin, async (c) => c.json({ latest: await latestRelease() }))
 
   /* ------------------------------ audit ----------------------------- */
   .get(

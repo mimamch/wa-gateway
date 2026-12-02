@@ -15,6 +15,7 @@ WA Gateway is configured with environment variables, set in `docker-compose.yaml
 | `S3_SECRET_ACCESS_KEY` | _(empty)_ | Secret key; required when `S3_BUCKET` is set. |
 | `HISTORY_SYNC_DAYS` | `7` | Days of chat history imported into the inbox when a number is linked. `0` imports nothing. |
 | `INBOX_READ_RECEIPTS` | `false` | When `true`, opening a chat in the inbox sends blue ticks to the sender. |
+| `UPDATE_CHECK` | `true` | Checks GitHub twice a day for a newer stable release and tells admins in the dashboard. `false` turns it off. |
 | `KEY` | _(empty)_ | A fixed API key, accepted next to keys created in the dashboard. Kept for v4 setups; prefer dashboard keys. |
 | `WEBHOOK_BASE_URL` | _(empty)_ | The v4-style global webhook. See [Legacy webhook](/features/webhooks#legacy-webhook-v4). |
 

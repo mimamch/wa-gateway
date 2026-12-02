@@ -1,7 +1,8 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   ChevronsUpDown,
+  CircleArrowUp,
   ScrollText,
   Inbox as InboxIcon,
   KeyRound,
@@ -17,7 +18,7 @@ import {
 import { useTheme } from "next-themes";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
-import { api } from "@/api";
+import { api, call } from "@/api";
 import { LogoMark } from "@/components/logo";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -48,6 +49,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { initials } from "@/lib/helpers";
+import { isNewer } from "@/lib/version";
 
 declare const __APP_VERSION__: string;
 
@@ -90,6 +92,14 @@ const nav = navGroups.flatMap((g) => g.items);
 
 const UserMenu = ({ user }: { user: Me }) => {
   const queryClient = useQueryClient();
+  const update = useQuery({
+    queryKey: ["update"],
+    queryFn: () => call(api.update.$get()),
+    enabled: user.role !== "member",
+    staleTime: 3600_000,
+  });
+  const latest = update.data?.latest;
+  const newer = latest && isNewer(latest.version, __APP_VERSION__) ? latest : null;
   const { isMobile, setOpenMobile } = useSidebar();
   const { theme, setTheme } = useTheme();
 
@@ -106,12 +116,20 @@ const UserMenu = ({ user }: { user: Me }) => {
           size="lg"
           className="data-[state=open]:bg-sidebar-accent"
         >
-          <Avatar className="size-8 rounded-lg">
-            <AvatarImage src={user.avatar} alt="" />
-            <AvatarFallback className="rounded-lg bg-primary/10 text-primary">
-              {initials(user.name)}
-            </AvatarFallback>
-          </Avatar>
+          <span className="relative">
+            <Avatar className="size-8 rounded-lg">
+              <AvatarImage src={user.avatar} alt="" />
+              <AvatarFallback className="rounded-lg bg-primary/10 text-primary">
+                {initials(user.name)}
+              </AvatarFallback>
+            </Avatar>
+            {newer && (
+              <span
+                className="absolute -top-0.5 -right-0.5 size-2.5 rounded-full border-2 border-sidebar bg-primary"
+                aria-label="Update available"
+              />
+            )}
+          </span>
           <div className="grid flex-1 text-left text-sm leading-tight">
             <span className="truncate font-medium">{user.name}</span>
             <span className="truncate text-xs text-muted-foreground">
@@ -161,6 +179,15 @@ const UserMenu = ({ user }: { user: Me }) => {
           <LogOut /> Sign out
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        {newer && (
+          <DropdownMenuItem asChild>
+            <a href={newer.url} target="_blank" rel="noreferrer" className="text-primary">
+              <CircleArrowUp className="text-primary" />
+              <span className="flex-1">Update available</span>
+              <span className="text-xs">v{newer.version}</span>
+            </a>
+          </DropdownMenuItem>
+        )}
         <a
           href={`https://github.com/${REPO}/releases`}
           target="_blank"
