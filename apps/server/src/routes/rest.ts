@@ -14,12 +14,15 @@ import {
   getCurrentUser,
   newInvite,
   requireAdmin,
+  requireSessionAccess,
   requireUser,
+  sessionScope,
   startLoginSession,
   type AuthEnv,
 } from "../auth/index.ts";
 import { audit } from "../audit.ts";
-import { db, now } from "../db/index.ts";
+import type { Transaction } from "kysely";
+import { db, now, type DB } from "../db/index.ts";
 import { deleteSession, getSession, listSessions, startSession, type LiveSession } from "../whatsapp/manager.ts";
 import { monitor, recentEvents, type MonitorEvent } from "../webhook.ts";
 import { validate } from "./validate.ts";
@@ -32,6 +35,18 @@ const name = z.string().trim().min(1).max(100);
 
 /** Gravatar picture, or a 404 when they have none so the dashboard shows initials instead. */
 const gravatar = (email: string) => `https://gravatar.com/avatar/${sha256(email.trim().toLowerCase())}?s=128&d=404`;
+
+const sessionIds = z.array(z.string()).max(500).default([]);
+
+/** Replaces a member's sessions; ids that don't exist (anymore) are dropped. Returns what was saved. */
+const setUserSessions = async (trx: Transaction<DB>, userId: string, ids: string[]) => {
+  const existing = ids.length
+    ? (await trx.selectFrom("wa_sessions").select("id").where("id", "in", ids).orderBy("id").execute()).map((r) => r.id)
+    : [];
+  await trx.deleteFrom("user_sessions").where("user_id", "=", userId).execute();
+  if (existing.length) await trx.insertInto("user_sessions").values(existing.map((session_id) => ({ user_id: userId, session_id }))).execute();
+  return existing;
+};
 
 const findInvite = async (token: string) => {
   const user = await db
@@ -156,9 +171,11 @@ export const rest = new Hono<AuthEnv>()
   )
 
   /* --------------------------- WA sessions -------------------------- */
-  .get("/sessions", async (c) =>
-    c.json(await Promise.all(listSessions().sort((a, b) => a.id.localeCompare(b.id)).map((s) => sessionView(s)))),
-  )
+  .get("/sessions", async (c) => {
+    const scope = await sessionScope(c.get("user"));
+    const list = listSessions().filter((s) => !scope || scope.has(s.id));
+    return c.json(await Promise.all(list.sort((a, b) => a.id.localeCompare(b.id)).map((s) => sessionView(s))));
+  })
   .post(
     "/sessions",
     validate(
@@ -170,13 +187,15 @@ export const rest = new Hono<AuthEnv>()
     ),
     async (c) => {
       const p = c.req.valid("json");
-      const s = await startSession(p.id, { phoneNumber: p.phoneNumber });
+      const s = await startSession(p.id, { phoneNumber: p.phoneNumber }); // throws if the id is taken, so no one gains access this way
+      const me = c.get("user");
+      if (me.role === "member") await db.insertInto("user_sessions").values({ user_id: me.id, session_id: p.id }).execute();
       await audit(c, "session.create", p.id);
       return c.json(await sessionView(s, true));
     },
   )
-  .get("/sessions/:id", async (c) => c.json(await sessionView(findSession(c.req.param("id")), true)))
-  .delete("/sessions/:id", async (c) => {
+  .get("/sessions/:id", requireSessionAccess("id"), async (c) => c.json(await sessionView(findSession(c.req.param("id")), true)))
+  .delete("/sessions/:id", requireSessionAccess("id"), async (c) => {
     const { id } = findSession(c.req.param("id"));
     await deleteSession(id);
     await audit(c, "session.delete", id);
@@ -226,8 +245,9 @@ export const rest = new Hono<AuthEnv>()
   })
 
   /* ------------------------------ users ----------------------------- */
-  .get("/users", requireAdmin, async (c) =>
-    c.json(
+  .get("/users", requireAdmin, async (c) => {
+    const access = await db.selectFrom("user_sessions").selectAll().orderBy("session_id").execute();
+    return c.json(
       await db
         .selectFrom("users")
         .select(["id", "email", "name", "role", "created_at", "password_hash", "invite_expires_at"])
@@ -237,30 +257,44 @@ export const rest = new Hono<AuthEnv>()
           rows.map(({ password_hash, invite_expires_at, ...u }) => ({
             ...u,
             avatar: gravatar(u.email),
+            // null = all sessions (admins and the owner)
+            sessions: u.role === "member" ? access.filter((a) => a.user_id === u.id).map((a) => a.session_id) : null,
             // null = active; otherwise when the pending invite expires
             invite: password_hash ? null : { expiresAt: invite_expires_at },
           })),
         ),
-    ),
-  )
+    );
+  })
   .post(
     "/users",
     requireAdmin,
-    validate("json", z.object({ name, email, role: z.enum(["admin", "member"]) })),
+    validate("json", z.object({ name, email, role: z.enum(["admin", "member"]), sessions: sessionIds })),
     async (c) => {
       const p = c.req.valid("json");
       if (await db.selectFrom("users").select("id").where("email", "=", p.email).executeTakeFirst()) {
         throw new HTTPException(409, { message: "Email is already used" });
       }
       const { token, ...invite } = newInvite();
-      await db
-        .insertInto("users")
-        .values({ id: randomUUID(), name: p.name, email: p.email, password_hash: "", role: p.role, created_at: now(), ...invite })
-        .execute();
+      const id = randomUUID();
+      await db.transaction().execute(async (trx) => {
+        await trx
+          .insertInto("users")
+          .values({ id, name: p.name, email: p.email, password_hash: "", role: p.role, created_at: now(), ...invite })
+          .execute();
+        if (p.role === "member") await setUserSessions(trx, id, p.sessions);
+      });
       await audit(c, "user.invite", `${p.email} (${p.role})`);
       return c.json({ token });
     },
   )
+  .put("/users/:id/sessions", requireAdmin, validate("json", z.object({ sessions: sessionIds })), async (c) => {
+    const target = await db.selectFrom("users").select(["id", "email", "role"]).where("id", "=", c.req.param("id")).executeTakeFirst();
+    if (!target) throw new HTTPException(404, { message: "User not found" });
+    if (target.role !== "member") throw new HTTPException(400, { message: "Admins and the owner always see every session" });
+    const sessions = await db.transaction().execute((trx) => setUserSessions(trx, target.id, c.req.valid("json").sessions));
+    await audit(c, "user.sessions", `${target.email}: ${sessions.join(", ") || "none"}`);
+    return c.json({ sessions });
+  })
   /**
    * New invite link for a pending user, or a password reset link for an active one; any older link stops working.
    * Not for the owner: an admin could take over the owner account. The owner uses `reset-password` on the server.
@@ -290,10 +324,14 @@ export const rest = new Hono<AuthEnv>()
 
   /* ------------------------------ monitor --------------------------- */
   /** SSE: the last events first, then live ones as they happen. */
-  .get("/monitor", (c) => {
+  .get("/monitor", async (c) => {
+    // ponytail: access is read when the stream opens; a member sees a changed assignment after reconnecting
+    const scope = await sessionScope(c.get("user"));
     c.header("x-accel-buffering", "no"); // nginx would otherwise hold events back
     return streamSSE(c, async (stream) => {
-      const send = (e: MonitorEvent) => void stream.writeSSE({ event: "event", id: String(e.id), data: JSON.stringify(e) });
+      const send = (e: MonitorEvent) => {
+        if (!scope || scope.has(e.session)) void stream.writeSSE({ event: "event", id: String(e.id), data: JSON.stringify(e) });
+      };
       recentEvents.forEach(send);
       monitor.on("event", send);
       stream.onAbort(() => void monitor.off("event", send));

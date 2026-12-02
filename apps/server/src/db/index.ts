@@ -21,6 +21,7 @@ export interface DB {
     invite_expires_at: string | null;
   };
   auth_sessions: { id: string; user_id: string; expires_at: string };
+  user_sessions: { user_id: string; session_id: string };
   api_keys: {
     id: string;
     name: string;

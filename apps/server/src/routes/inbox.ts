@@ -12,7 +12,7 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import type { AuthEnv } from "../auth/index.ts";
+import { requireSessionAccess, sessionScope, type AuthEnv } from "../auth/index.ts";
 import { db } from "../db/index.ts";
 import { env } from "../env.ts";
 import { readFile, saveFile } from "../storage.ts";
@@ -414,15 +414,18 @@ export const mediaResponse = async (c: Context, session: string, jid: string, id
 
 export const inboxRest = new Hono<AuthEnv>()
   /** Server-sent events: { session, chat } whenever stored chats/messages change, plus session status. */
-  .get("/events", (c) => {
+  .get("/events", async (c) => {
+    // ponytail: access is read when the stream opens; a member sees a changed assignment after reconnecting
+    const scope = await sessionScope(c.get("user"));
+    const allowed = (session: string) => !scope || scope.has(session);
     c.header("x-accel-buffering", "no"); // nginx would otherwise hold events back
     return streamSSE(c, async (stream) => {
       const onChange = (e: { session: string; chat: string | null }) =>
-        void stream.writeSSE({ event: "change", data: JSON.stringify(e) });
+        void (allowed(e.session) && stream.writeSSE({ event: "change", data: JSON.stringify(e) }));
       const onStatus = (session: string, status: string) =>
-        void stream.writeSSE({ event: "status", data: JSON.stringify({ session, status }) });
+        void (allowed(session) && stream.writeSSE({ event: "status", data: JSON.stringify({ session, status }) }));
       const onPresence = (e: { session: string; chat: string; from: string; state: string }) =>
-        void stream.writeSSE({ event: "presence", data: JSON.stringify(e) });
+        void (allowed(e.session) && stream.writeSSE({ event: "presence", data: JSON.stringify(e) }));
       inboxEvents.on("change", onChange);
       inboxEvents.on("presence", onPresence);
       waEvents.on("status", onStatus);
@@ -437,6 +440,8 @@ export const inboxRest = new Hono<AuthEnv>()
       }
     });
   })
+  // everything below is per session; registered after /events so it doesn't treat "events" as a session id
+  .use("/:session/*", requireSessionAccess("session"))
 
   .get(
     "/:session/chats",

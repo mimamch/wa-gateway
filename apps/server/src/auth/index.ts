@@ -60,6 +60,24 @@ export const requireAdmin = createMiddleware<AuthEnv>(async (c, next) => {
   await next();
 });
 
+/** WhatsApp sessions this user may use; null = all of them (admins and the owner). */
+export const sessionScope = async (user: User) =>
+  user.role === "member"
+    ? new Set(
+        (await db.selectFrom("user_sessions").select("session_id").where("user_id", "=", user.id).execute()).map(
+          (r) => r.session_id,
+        ),
+      )
+    : null;
+
+/** 404 (not 403) for a session the member can't use, so they can't probe which ids exist. */
+export const requireSessionAccess = (param: string) =>
+  createMiddleware<AuthEnv>(async (c, next) => {
+    const scope = await sessionScope(c.get("user"));
+    if (scope && !scope.has(c.req.param(param) ?? "")) throw new HTTPException(404, { message: "Session not found" });
+    await next();
+  });
+
 /** API auth: v4 `key` header/query, or `x-api-key`. Accepts env KEY or a dashboard-created key. */
 export const requireApiKey = createMiddleware<{ Variables: { actor: string } }>(async (c, next) => {
   const key = c.req.header("key") || c.req.header("x-api-key") || c.req.query("key");
