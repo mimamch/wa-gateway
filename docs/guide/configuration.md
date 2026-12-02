@@ -56,4 +56,15 @@ Set `S3_BUCKET` to keep media in any S3-compatible storage (AWS S3, Cloudflare R
       - S3_SECRET_ACCESS_KEY=...
 ```
 
-Webhook media goes to `media/<file>` in the bucket, inbox media to `inbox-media/<session>/<id>`. Keep the bucket private: the gateway still serves webhook media at `/media/FILE_NAME` and inbox media behind the dashboard login, so URLs in webhook payloads don't change. Files saved on disk before switching stay available at `/media/`.
+Webhook media goes to `media/<file>` in the bucket, inbox media to `inbox-media/<session>/<id>`. Keep the bucket private: the gateway still serves webhook media at `/media/FILE_NAME` and inbox media behind the dashboard login, so URLs in webhook payloads don't change.
+
+### Switching an existing install to S3
+
+Media saved on disk before switching keeps working: when a file isn't in the bucket, the gateway reads it from `media/` or `data/inbox-media/`, so keep those volumes mounted. To move everything into the bucket and free the disk, copy the folders once, then remove them:
+
+```sh
+aws s3 sync ./media s3://wa-media/media --endpoint-url $S3_ENDPOINT
+aws s3 sync ./data/inbox-media s3://wa-media/inbox-media --endpoint-url $S3_ENDPOINT
+```
+
+Switching back from S3 to disk doesn't read the bucket: copy the files back the other way first.

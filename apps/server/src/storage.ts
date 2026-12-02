@@ -33,13 +33,12 @@ export const saveFile = async (key: string, data: Uint8Array) => {
   await fs.writeFile(file, data);
 };
 
-/** null when the file doesn't exist. */
+/** null when the file doesn't exist. With S3 on, falls back to disk for files saved before switching. */
 export const readFile = async (key: string): Promise<Buffer | null> => {
   if (s3) {
     const res = await s3.fetch(objectUrl(key));
-    if (res.status === 404) return null;
-    if (!res.ok) throw new Error(`S3 download of ${key} failed: ${res.status} ${await res.text()}`);
-    return Buffer.from(await res.arrayBuffer());
+    if (res.ok) return Buffer.from(await res.arrayBuffer());
+    if (res.status !== 404) throw new Error(`S3 download of ${key} failed: ${res.status} ${await res.text()}`);
   }
   return fs.readFile(localPath(key)).catch(() => null);
 };

@@ -45,7 +45,7 @@ const app = new Hono()
     if (!usesS3) return next();
     const name = c.req.param("name");
     const data = await readFile(`media/${name}`);
-    if (!data) return next(); // files saved before S3 was turned on are still on disk
+    if (!data) return next();
     return c.body(new Uint8Array(data), 200, { "content-type": getMimeType(name) ?? "application/octet-stream" });
   })
   .use("/media/*", serveStatic({ root: env.MEDIA_DIR, rewriteRequestPath: (p) => p.replace(/^\/media/, "") }))
