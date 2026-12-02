@@ -19,7 +19,7 @@ import { readFile, saveFile } from "../storage.ts";
 import { getConnectedSocket, getSession, logger, waEvents } from "../whatsapp/manager.ts";
 import { toJid } from "../whatsapp/jid.ts";
 import { extensionFor, messageExtra, messageText, messageType } from "../whatsapp/message-info.ts";
-import { inboxEvents, parseRaw, persistEvents, previewOf } from "../whatsapp/store.ts";
+import { canonicalJid, inboxEvents, parseRaw, persistEvents, previewOf } from "../whatsapp/store.ts";
 import { validate } from "./validate.ts";
 
 const phoneOf = (jid: string) => (jid.endsWith("@s.whatsapp.net") ? `+${jid.split("@")[0]}` : jid.split("@")[0]!);
@@ -215,9 +215,19 @@ export const listMessages = async (
       : []
     ).map((q) => [q.id, q]),
   );
-  const user = getSession(session)?.sock.user;
+  const sock = getSession(session)?.sock;
+  const user = sock?.user;
   const me = [user?.id, user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
+  // mentions are often LIDs; contacts are stored under the phone-number JID
+  const mentioned = new Map(
+    await Promise.all(
+      [...new Set(extras.flatMap((e) => e.mentions))].map(
+        async (j) => [j, sock ? await canonicalJid(sock, j) : jidNormalizedUser(j)] as const,
+      ),
+    ),
+  );
   const jids = [
+    ...mentioned.values(),
     ...rows.map((r) => r.sender_jid),
     ...[...quotedRows.values()].map((q) => q.sender_jid),
     ...extras.map((e) => e.quoted?.participant && jidNormalizedUser(e.quoted.participant)),
@@ -256,6 +266,13 @@ export const listMessages = async (
     reactions: r.reactions ? (JSON.parse(r.reactions) as Record<string, string>) : {},
     edited: Boolean(r.edited),
     timestamp: r.timestamp,
+    // the text reads "@<user part of the JID>"; the bubble swaps that for the name
+    mentions: Object.fromEntries(
+      extras[i]!.mentions.map((j) => {
+        const pn = mentioned.get(j)!;
+        return [j.split("@")[0]!.split(":")[0]!, me.includes(pn) || me.includes(jidNormalizedUser(j)) ? user?.name || "You" : nameOf(pn)];
+      }),
+    ),
     quoted: extras[i]!.quoted ? quoteOf(extras[i]!.quoted!) : null,
     location: extras[i]!.location,
     contacts: extras[i]!.contacts,
