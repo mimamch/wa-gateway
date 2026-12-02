@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "WEB_DEV_URL=http://localhost:5173 node --watch --env-file-if-exists=../../.env src/index.ts",
     "start": "node src/index.ts",
+    "reset-password": "node --env-file-if-exists=../../.env src/reset-password.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --test 'src/**/*.test.ts'"
   },

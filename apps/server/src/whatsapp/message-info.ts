@@ -87,6 +87,7 @@ export const messageExtra = (m: WAMessage) => {
   const loc = msg?.locationMessage ?? msg?.liveLocationMessage;
   const poll = msg?.pollCreationMessage ?? msg?.pollCreationMessageV2 ?? msg?.pollCreationMessageV3;
   return {
+    mentions: ctx?.mentionedJid ?? [],
     quoted: ctx?.stanzaId ? { id: ctx.stanzaId, participant: ctx.participant ?? null, message: ctx.quotedMessage ?? null } : null,
     location: loc
       ? {

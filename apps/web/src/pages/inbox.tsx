@@ -33,6 +33,7 @@ import { useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type Re
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { api, call } from "@/api";
+import { WaText, waInline } from "@/components/wa-text";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -447,7 +448,7 @@ const ChatRow = ({ session, c, active, onOpen }: { session: string; c: Chat; act
           ) : (
             <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
               {c.lastMessageFromMe && <span className="text-foreground/70">You: </span>}
-              {c.lastMessage ?? ""}
+              {waInline(c.lastMessage ?? "")}
             </span>
           )}
           {c.pinned && <Pin className="size-3.5 shrink-0 rotate-45 text-muted-foreground" aria-label="Pinned" />}
@@ -763,7 +764,11 @@ const ChatInfo = ({
           <>
             {!d.isGroup && (
               <InfoSection title="About">
-                <p className="text-sm whitespace-pre-wrap">{d.about ?? <span className="text-muted-foreground">Not available</span>}</p>
+                {d.about ? (
+                  <WaText text={d.about} className="text-sm wrap-break-word whitespace-pre-wrap" />
+                ) : (
+                  <p className="text-sm text-muted-foreground">Not available</p>
+                )}
                 {d.phone && (
                   <Button
                     variant="outline"
@@ -777,9 +782,11 @@ const ChatInfo = ({
             )}
             {d.isGroup && d.group && (
               <InfoSection title="Description">
-                <p className="text-sm whitespace-pre-wrap">
-                  {d.group.description || <span className="text-muted-foreground">No description</span>}
-                </p>
+                {d.group.description ? (
+                  <WaText text={d.group.description} className="text-sm wrap-break-word whitespace-pre-wrap" />
+                ) : (
+                  <p className="text-sm text-muted-foreground">No description</p>
+                )}
                 {d.group.createdAt && (
                   <p className="text-xs text-muted-foreground">
                     Created {new Date(d.group.createdAt * 1000).toLocaleDateString(undefined, { dateStyle: "long" })}
@@ -1019,7 +1026,7 @@ const Quote = ({ q, onJump }: { q: NonNullable<Message["quoted"]>; onJump: (id: 
     className="block w-full min-w-0 rounded-md border-l-4 border-primary bg-foreground/5 px-2 py-1 text-left transition-colors hover:bg-foreground/10"
   >
     <span className="block truncate text-xs font-medium text-primary">{q.fromMe ? "You" : (q.sender ?? "")}</span>
-    <span className="line-clamp-2 text-xs text-muted-foreground">{q.preview}</span>
+    <span className="line-clamp-2 text-xs text-muted-foreground">{waInline(q.preview ?? "")}</span>
   </button>
 );
 
@@ -1123,7 +1130,7 @@ const Bubble = ({ m, showSender, spaced, a }: { m: Message; showSender: boolean;
               {m.contacts?.map((c, i) => <ContactCard key={i} c={c} onOpenChat={a.onOpenChat} />)}
               {m.poll && <PollView poll={m.poll} />}
               {text ? (
-                <p className="wrap-break-word whitespace-pre-wrap">{text}</p>
+                <WaText text={text} mentions={m.mentions} className="wrap-break-word whitespace-pre-wrap" />
               ) : (
                 !m.media &&
                 !rich && <p className="text-muted-foreground italic">{FALLBACK[m.type] ?? `Unsupported message (${m.type})`}</p>
@@ -1269,7 +1276,7 @@ const Composer = ({
             <p className="text-xs font-medium text-primary">
               {editing ? "Edit message" : `Replying to ${draft.m.fromMe ? "yourself" : (draft.m.sender?.name ?? "message")}`}
             </p>
-            <p className="truncate text-xs text-muted-foreground">{previewText(draft.m)}</p>
+            <p className="truncate text-xs text-muted-foreground">{waInline(previewText(draft.m))}</p>
           </div>
           <Button variant="ghost" size="icon-sm" onClick={cancelDraft} aria-label={editing ? "Cancel editing" : "Cancel reply"}>
             <X />

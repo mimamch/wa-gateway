@@ -12,14 +12,14 @@ import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
-import type { AuthEnv } from "../auth/index.ts";
+import { requireSessionAccess, sessionScope, type AuthEnv } from "../auth/index.ts";
 import { db } from "../db/index.ts";
 import { env } from "../env.ts";
 import { readFile, saveFile } from "../storage.ts";
 import { getConnectedSocket, getSession, logger, waEvents } from "../whatsapp/manager.ts";
 import { toJid } from "../whatsapp/jid.ts";
 import { extensionFor, messageExtra, messageText, messageType } from "../whatsapp/message-info.ts";
-import { inboxEvents, parseRaw, persistEvents, previewOf } from "../whatsapp/store.ts";
+import { canonicalJid, inboxEvents, parseRaw, persistEvents, previewOf } from "../whatsapp/store.ts";
 import { validate } from "./validate.ts";
 
 const phoneOf = (jid: string) => (jid.endsWith("@s.whatsapp.net") ? `+${jid.split("@")[0]}` : jid.split("@")[0]!);
@@ -215,9 +215,19 @@ export const listMessages = async (
       : []
     ).map((q) => [q.id, q]),
   );
-  const user = getSession(session)?.sock.user;
+  const sock = getSession(session)?.sock;
+  const user = sock?.user;
   const me = [user?.id, user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
+  // mentions are often LIDs; contacts are stored under the phone-number JID
+  const mentioned = new Map(
+    await Promise.all(
+      [...new Set(extras.flatMap((e) => e.mentions))].map(
+        async (j) => [j, sock ? await canonicalJid(sock, j) : jidNormalizedUser(j)] as const,
+      ),
+    ),
+  );
   const jids = [
+    ...mentioned.values(),
     ...rows.map((r) => r.sender_jid),
     ...[...quotedRows.values()].map((q) => q.sender_jid),
     ...extras.map((e) => e.quoted?.participant && jidNormalizedUser(e.quoted.participant)),
@@ -256,6 +266,13 @@ export const listMessages = async (
     reactions: r.reactions ? (JSON.parse(r.reactions) as Record<string, string>) : {},
     edited: Boolean(r.edited),
     timestamp: r.timestamp,
+    // the text reads "@<user part of the JID>"; the bubble swaps that for the name
+    mentions: Object.fromEntries(
+      extras[i]!.mentions.map((j) => {
+        const pn = mentioned.get(j)!;
+        return [j.split("@")[0]!.split(":")[0]!, me.includes(pn) || me.includes(jidNormalizedUser(j)) ? user?.name || "You" : nameOf(pn)];
+      }),
+    ),
     quoted: extras[i]!.quoted ? quoteOf(extras[i]!.quoted!) : null,
     location: extras[i]!.location,
     contacts: extras[i]!.contacts,
@@ -397,15 +414,18 @@ export const mediaResponse = async (c: Context, session: string, jid: string, id
 
 export const inboxRest = new Hono<AuthEnv>()
   /** Server-sent events: { session, chat } whenever stored chats/messages change, plus session status. */
-  .get("/events", (c) => {
+  .get("/events", async (c) => {
+    // ponytail: access is read when the stream opens; a member sees a changed assignment after reconnecting
+    const scope = await sessionScope(c.get("user"));
+    const allowed = (session: string) => !scope || scope.has(session);
     c.header("x-accel-buffering", "no"); // nginx would otherwise hold events back
     return streamSSE(c, async (stream) => {
       const onChange = (e: { session: string; chat: string | null }) =>
-        void stream.writeSSE({ event: "change", data: JSON.stringify(e) });
+        void (allowed(e.session) && stream.writeSSE({ event: "change", data: JSON.stringify(e) }));
       const onStatus = (session: string, status: string) =>
-        void stream.writeSSE({ event: "status", data: JSON.stringify({ session, status }) });
+        void (allowed(session) && stream.writeSSE({ event: "status", data: JSON.stringify({ session, status }) }));
       const onPresence = (e: { session: string; chat: string; from: string; state: string }) =>
-        void stream.writeSSE({ event: "presence", data: JSON.stringify(e) });
+        void (allowed(e.session) && stream.writeSSE({ event: "presence", data: JSON.stringify(e) }));
       inboxEvents.on("change", onChange);
       inboxEvents.on("presence", onPresence);
       waEvents.on("status", onStatus);
@@ -420,6 +440,8 @@ export const inboxRest = new Hono<AuthEnv>()
       }
     });
   })
+  // everything below is per session; registered after /events so it doesn't treat "events" as a session id
+  .use("/:session/*", requireSessionAccess("session"))
 
   .get(
     "/:session/chats",

@@ -14,11 +14,14 @@ export interface DB {
     id: string;
     email: string;
     name: string;
-    password_hash: string;
+    password_hash: string; // "" while an invite is pending
     role: Role;
     created_at: string;
+    invite_hash: string | null;
+    invite_expires_at: string | null;
   };
   auth_sessions: { id: string; user_id: string; expires_at: string };
+  user_sessions: { user_id: string; session_id: string };
   api_keys: {
     id: string;
     name: string;

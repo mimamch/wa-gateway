@@ -6,7 +6,7 @@ import { db, now, type DB } from "../db/index.ts";
 import { env } from "../env.ts";
 import { randomToken, sha256 } from "./crypto.ts";
 
-export type User = Omit<DB["users"], "password_hash">;
+export type User = Omit<DB["users"], "password_hash" | "invite_hash" | "invite_expires_at">;
 export type AuthEnv = { Variables: { user: User; actor: string } };
 
 const COOKIE = "wag_session";
@@ -60,6 +60,24 @@ export const requireAdmin = createMiddleware<AuthEnv>(async (c, next) => {
   await next();
 });
 
+/** WhatsApp sessions this user may use; null = all of them (admins and the owner). */
+export const sessionScope = async (user: User) =>
+  user.role === "member"
+    ? new Set(
+        (await db.selectFrom("user_sessions").select("session_id").where("user_id", "=", user.id).execute()).map(
+          (r) => r.session_id,
+        ),
+      )
+    : null;
+
+/** 404 (not 403) for a session the member can't use, so they can't probe which ids exist. */
+export const requireSessionAccess = (param: string) =>
+  createMiddleware<AuthEnv>(async (c, next) => {
+    const scope = await sessionScope(c.get("user"));
+    if (scope && !scope.has(c.req.param(param) ?? "")) throw new HTTPException(404, { message: "Session not found" });
+    await next();
+  });
+
 /** API auth: v4 `key` header/query, or `x-api-key`. Accepts env KEY or a dashboard-created key. */
 export const requireApiKey = createMiddleware<{ Variables: { actor: string } }>(async (c, next) => {
   const key = c.req.header("key") || c.req.header("x-api-key") || c.req.query("key");
@@ -84,4 +102,11 @@ const apiKeyName = async (key: string) => {
 export const createApiKey = () => {
   const key = `wag_${randomToken(24)}`;
   return { key, key_hash: sha256(key), key_hint: `${key.slice(0, 8)}…${key.slice(-4)}` };
+};
+
+const INVITE_DAYS = 7;
+/** One-time link token for /invite/<token>: a new user's invite, or a password reset. Only its hash is stored. */
+export const newInvite = () => {
+  const token = randomToken();
+  return { token, invite_hash: sha256(token), invite_expires_at: new Date(Date.now() + INVITE_DAYS * 864e5).toISOString() };
 };

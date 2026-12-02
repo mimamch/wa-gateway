@@ -34,6 +34,8 @@ export const env = z
     HISTORY_SYNC_DAYS: z.coerce.number().int().min(0).default(7),
     /** Inbox: send blue ticks to the sender when a chat is opened in the dashboard. */
     INBOX_READ_RECEIPTS: z.stringbool().default(false),
+    /** Ask GitHub (twice a day) whether a newer stable release exists, for the dashboard's admins. */
+    UPDATE_CHECK: z.stringbool().default(true),
     BAILEYS_LOG_LEVEL: z.string().default("silent"),
   })
   .refine((e) => !e.S3_BUCKET || (e.S3_ACCESS_KEY_ID && e.S3_SECRET_ACCESS_KEY), {

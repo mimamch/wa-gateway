@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Confirm, ErrorMessage, formValues, PageHeader } from "@/lib/helpers";
 
 type Status = "connecting" | "connected" | "disconnected";
@@ -120,8 +121,25 @@ export const SessionsPage = () => {
                       <Smartphone className="size-5" />
                     </span>
                     <div className="min-w-0">
-                      <CardTitle className="truncate font-mono text-sm" title={s.id}>
-                        {s.id}
+                      <CardTitle className="font-mono text-sm">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigator.clipboard.writeText(s.id).then(
+                                  () => toast.success("Session ID copied"),
+                                  () => toast.error("Couldn't copy"),
+                                )
+                              }
+                              className="block max-w-full cursor-pointer truncate rounded-sm text-left hover:text-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            >
+                              {s.id}
+                            </button>
+                          </TooltipTrigger>
+                          {/* full ID too: the button truncates long ones */}
+                          <TooltipContent className="max-w-xs break-all">Click to copy · {s.id}</TooltipContent>
+                        </Tooltip>
                       </CardTitle>
                       <CardDescription className="truncate">
                         {s.user ? `+${s.user.phoneNumber}` : "Not linked yet"}

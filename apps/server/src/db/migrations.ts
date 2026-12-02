@@ -179,4 +179,29 @@ export const migrations: Record<string, Migration> = {
       await db.schema.alterTable("wa_chats").addColumn("pinned", "integer", (c) => c.notNull().defaultTo(0)).execute();
     },
   },
+
+  "006_user_invites": {
+    async up(db: Kysely<any>) {
+      // an invited user has password_hash "" (can't sign in) until they open the link and pick a password
+      await db.schema.alterTable("users").addColumn("invite_hash", "text").execute();
+      await db.schema.alterTable("users").addColumn("invite_expires_at", "text").execute();
+    },
+  },
+
+  "007_user_sessions": {
+    async up(db: Kysely<any>) {
+      // which WhatsApp sessions a member may use; admins and the owner see all of them
+      await db.schema
+        .createTable("user_sessions")
+        .addColumn("user_id", "text", (c) => c.notNull().references("users.id").onDelete("cascade"))
+        .addColumn("session_id", "text", (c) => c.notNull().references("wa_sessions.id").onDelete("cascade"))
+        .addPrimaryKeyConstraint("user_sessions_pk", ["user_id", "session_id"])
+        .execute();
+      // members saw every session before this; keep it that way until an admin narrows it down
+      const members = await db.selectFrom("users").select("id").where("role", "=", "member").execute();
+      const sessions = await db.selectFrom("wa_sessions").select("id").execute();
+      const rows = members.flatMap((u) => sessions.map((s) => ({ user_id: u.id, session_id: s.id })));
+      if (rows.length) await db.insertInto("user_sessions").values(rows).execute();
+    },
+  },
 };

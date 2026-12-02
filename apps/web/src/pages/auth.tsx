@@ -1,5 +1,6 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { Link, useNavigate } from "react-router";
 import { api, call } from "@/api";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
@@ -78,10 +79,68 @@ export const LoginPage = () => {
           <Field>
             <FieldLabel htmlFor="password">Password</FieldLabel>
             <Input id="password" name="password" type="password" required autoComplete="current-password" />
+            <FieldDescription>Forgot it? Ask an admin for a reset link.</FieldDescription>
           </Field>
           <ErrorMessage error={login.error} />
           <Button type="submit" size="lg" className="w-full" disabled={login.isPending}>
             {login.isPending && <Spinner />} Sign in
+          </Button>
+        </FieldGroup>
+      </form>
+    </AuthShell>
+  );
+};
+
+export const InvitePage = ({ token }: { token: string }) => {
+  const navigate = useNavigate();
+  const invite = useQuery({ queryKey: ["invite", token], queryFn: () => call(api.invite[":token"].$get({ param: { token } })) });
+  const queryClient = useQueryClient();
+  const accept = useMutation({
+    mutationFn: (v: Record<string, string>) => call(api.invite[":token"].$post({ param: { token }, json: { password: v.password! } })),
+    // status first, else the app flashes the login screen for the old signed-out state
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["status"] });
+      navigate("/inbox", { replace: true });
+    },
+  });
+  if (invite.error)
+    return (
+      <AuthShell title="Link not valid" description="Ask an admin for a new link.">
+        <ErrorMessage error={invite.error} />
+        <Button asChild variant="outline" className="mt-4 w-full">
+          <Link to="/">Go to sign in</Link>
+        </Button>
+      </AuthShell>
+    );
+  if (!invite.data)
+    return (
+      <div className="flex min-h-svh items-center justify-center">
+        <Spinner className="size-6 text-muted-foreground" />
+      </div>
+    );
+  return (
+    <AuthShell
+      title={invite.data.reset ? "Reset password" : `Welcome, ${invite.data.name}`}
+      description={
+        invite.data.reset
+          ? "Pick a new password. You'll be signed out on your other devices."
+          : "Pick a password to finish setting up your account."
+      }
+    >
+      <form onSubmit={(e) => accept.mutate(formValues(e))}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="email">Email</FieldLabel>
+            <Input id="email" name="email" type="email" value={invite.data.email} readOnly autoComplete="username" />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="password">Password</FieldLabel>
+            <Input id="password" name="password" type="password" required minLength={8} autoFocus autoComplete="new-password" />
+            <FieldDescription>At least 8 characters.</FieldDescription>
+          </Field>
+          <ErrorMessage error={accept.error} />
+          <Button type="submit" size="lg" className="w-full" disabled={accept.isPending}>
+            {accept.isPending && <Spinner />} {invite.data.reset ? "Set new password" : "Create account"}
           </Button>
         </FieldGroup>
       </form>
