@@ -1,6 +1,4 @@
 // Dashboard inbox API (mounted under /rest/inbox, any logged-in user).
-import fs from "node:fs/promises";
-import path from "node:path";
 import {
   downloadMediaMessage,
   jidNormalizedUser,
@@ -17,6 +15,7 @@ import { z } from "zod";
 import type { AuthEnv } from "../auth/index.ts";
 import { db } from "../db/index.ts";
 import { env } from "../env.ts";
+import { readFile, saveFile } from "../storage.ts";
 import { getConnectedSocket, getSession, logger, waEvents } from "../whatsapp/manager.ts";
 import { toJid } from "../whatsapp/jid.ts";
 import { extensionFor, messageExtra, messageText, messageType } from "../whatsapp/message-info.ts";
@@ -26,13 +25,12 @@ import { validate } from "./validate.ts";
 const phoneOf = (jid: string) => (jid.endsWith("@s.whatsapp.net") ? `+${jid.split("@")[0]}` : jid.split("@")[0]!);
 const safeName = (s: string) => s.replace(/[^\w.-]/g, "_");
 
-// outside MEDIA_DIR on purpose: /media/* is public, inbox media needs a dashboard login.
+// outside media/ on purpose: /media/* is public, inbox media needs a dashboard login.
 // Named by message id only, so a file uploaded from the inbox can be cached before its message row exists.
-const mediaPath = (session: string, id: string) => path.join(env.DATA_DIR, "inbox-media", safeName(session), safeName(id));
-const cacheMedia = async (file: string, data: Uint8Array) => {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, data);
-};
+const mediaKey = (session: string, id: string) => `inbox-media/${safeName(session)}/${safeName(id)}`;
+// a failed cache write only costs a re-download later; never fail the request over it
+const cacheMedia = (key: string, data: Uint8Array) =>
+  saveFile(key, data).catch((error) => console.error(`caching ${key} failed`, error));
 
 const MAX_UPLOAD = 64 * 1024 * 1024; // WhatsApp's own limits are 16 MB (photo/video) to 2 GB (document)
 
@@ -373,8 +371,8 @@ export const mediaResponse = async (c: Context, session: string, jid: string, id
   if (!row?.media_kind) throw new HTTPException(404, { message: "Media not found" });
 
   const mime = row.media_mime ?? "application/octet-stream";
-  const file = mediaPath(session, id);
-  let data: Buffer | null = await fs.readFile(file).catch(() => null);
+  const key = mediaKey(session, id);
+  let data = await readFile(key);
   if (!data) {
     const sock = getSession(session)?.sock;
     try {
@@ -383,7 +381,7 @@ export const mediaResponse = async (c: Context, session: string, jid: string, id
     } catch {
       throw new HTTPException(410, { message: "Media is no longer available on WhatsApp" });
     }
-    await cacheMedia(file, data);
+    await cacheMedia(key, data);
   }
 
   const inline = INLINE_MIME.test(mime);
@@ -490,7 +488,7 @@ export const inboxRest = new Hono<AuthEnv>()
 
       const sent = await sock.sendMessage(jid, content, await replyTo(session, jid, quoted));
       // cache what we just uploaded so the inbox never has to download it back from WhatsApp
-      if (sent?.key.id) await cacheMedia(mediaPath(session, sent.key.id), data);
+      if (sent?.key.id) await cacheMedia(mediaKey(session, sent.key.id), data);
       if (kind === "audio" && caption) await sock.sendMessage(jid, { text: caption }); // audio can't carry a caption
       return c.json({ id: sent?.key.id ?? null });
     },

@@ -6,12 +6,14 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { logger } from "hono/logger";
+import { getMimeType } from "hono/utils/mime";
 import { importV4Credentials } from "./db/import-v4.ts";
 import { dialectName, migrate } from "./db/index.ts";
 import { env } from "./env.ts";
 import { messageApi, profileApi, sessionApi } from "./routes/api.ts";
 import { docsRoutes } from "./routes/openapi.ts";
 import { rest } from "./routes/rest.ts";
+import { readFile, usesS3 } from "./storage.ts";
 import { registerWebhooks } from "./webhook.ts";
 import { loadSessions } from "./whatsapp/manager.ts";
 
@@ -38,6 +40,13 @@ const app = new Hono()
     await next();
     c.header("content-security-policy", "sandbox");
     c.header("x-content-type-options", "nosniff");
+  })
+  .get("/media/:name{[\\w.-]+}", async (c, next) => {
+    if (!usesS3) return next();
+    const name = c.req.param("name");
+    const data = await readFile(`media/${name}`);
+    if (!data) return next(); // files saved before S3 was turned on are still on disk
+    return c.body(new Uint8Array(data), 200, { "content-type": getMimeType(name) ?? "application/octet-stream" });
   })
   .use("/media/*", serveStatic({ root: env.MEDIA_DIR, rewriteRequestPath: (p) => p.replace(/^\/media/, "") }))
   .use("/assets/*", serveStatic({ root: env.WEB_DIST }))

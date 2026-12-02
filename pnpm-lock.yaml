@@ -19,6 +19,9 @@ importers:
       '@hono/zod-validator':
         specifier: ^0.9.1
         version: 0.9.1(hono@4.13.23)(zod@4.6.7)
+      aws4fetch:
+        specifier: ^1.0.20
+        version: 1.0.20
       baileys:
         specifier: 7.0.0-rc14
         version: 7.0.0-rc14(patch_hash=016ec8f944edc6d870fe119f1e525157b304a7f7c011c74aee34f709ef0649ab)(sharp@0.35.6(@types/node@24.19.4))
@@ -2110,6 +2113,9 @@ packages:
   atomically@1.7.0:
     resolution: {integrity: sha512-Xcz9l0z7y9yQ9rdDaxlmaI4uJHf/T8g9hOEzJcsEqX2SjCj4J20uK7+ldkDHMbpJDK76wF7xEIgxc/vSlsfw5w==}
     engines: {node: '>=10.12.0'}
+
+  aws4fetch@1.0.20:
+    resolution: {integrity: sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g==}
 
   baileys@7.0.0-rc14:
     resolution: {integrity: sha512-pewtrljhWx5JTUBvvkXZz1fL3JPiwzjBsnhx/DWf2LWBx1cZNH7J/sF22xDehba5mySWUQU4a1Pwt7lWARUxaA==}
@@ -5592,6 +5598,8 @@ snapshots:
   atomic-sleep@1.0.0: {}
 
   atomically@1.7.0: {}
+
+  aws4fetch@1.0.20: {}
 
   baileys@7.0.0-rc14(patch_hash=016ec8f944edc6d870fe119f1e525157b304a7f7c011c74aee34f709ef0649ab)(sharp@0.35.6(@types/node@24.19.4)):
     dependencies:

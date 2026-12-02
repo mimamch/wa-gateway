@@ -14,6 +14,12 @@ services:
       - DATABASE_URL= # optional, e.g. postgres://wa:wa@postgres:5432/wa (empty = SQLite in ./data)
       - WEBHOOK_BASE_URL= # optional, receives POST {url}/message and {url}/session
       - KEY= # optional, v4-style API key; prefer keys created in the dashboard
+      # Optional: keep media in S3-compatible storage (AWS S3, R2, MinIO, ...) instead of ./media and ./data
+      # - S3_BUCKET=
+      # - S3_ENDPOINT= # empty = AWS S3
+      # - S3_REGION=us-east-1
+      # - S3_ACCESS_KEY_ID=
+      # - S3_SECRET_ACCESS_KEY=
 
   # Optional: use Postgres instead of SQLite (set DATABASE_URL above)
   # postgres:
