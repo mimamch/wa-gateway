@@ -19,7 +19,7 @@ import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router";
 import { api } from "@/api";
 import { LogoMark } from "@/components/logo";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,6 +58,7 @@ export type Me = {
   name: string;
   email: string;
   role: "owner" | "admin" | "member";
+  avatar: string;
 };
 
 const navGroups = [
@@ -106,6 +107,7 @@ const UserMenu = ({ user }: { user: Me }) => {
           className="data-[state=open]:bg-sidebar-accent"
         >
           <Avatar className="size-8 rounded-lg">
+            <AvatarImage src={user.avatar} alt="" />
             <AvatarFallback className="rounded-lg bg-primary/10 text-primary">
               {initials(user.name)}
             </AvatarFallback>

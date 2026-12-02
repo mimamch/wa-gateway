@@ -1,8 +1,9 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { api, call } from "@/api";
 import type { Me } from "@/components/app-shell";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -33,11 +34,20 @@ export const AccountPage = ({ user }: { user: Me }) => {
         <Card>
           <CardContent className="flex items-center gap-4">
             <Avatar className="size-14">
+              <AvatarImage src={user.avatar} alt="" />
               <AvatarFallback className="bg-primary/10 text-lg text-primary">{initials(user.name)}</AvatarFallback>
             </Avatar>
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{user.name}</p>
               <p className="truncate text-sm text-muted-foreground">{user.email}</p>
+              <a
+                href="https://gravatar.com/profile/avatars"
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline"
+              >
+                Change picture on Gravatar <ExternalLink className="size-3" />
+              </a>
             </div>
             <Badge variant="secondary" className="capitalize">
               {user.role}

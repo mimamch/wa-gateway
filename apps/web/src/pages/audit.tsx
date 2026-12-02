@@ -21,6 +21,8 @@ const LABELS: Record<string, string> = {
   "user.create": "Added user",
   "user.invite": "Invited user",
   "user.invite_accept": "Accepted invite",
+  "user.password_reset_link": "Created password reset link",
+  "user.password_reset": "Reset password",
   "user.delete": "Removed user",
   "session.create": "Created session",
   "session.delete": "Deleted session",

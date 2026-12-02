@@ -79,6 +79,7 @@ export const LoginPage = () => {
           <Field>
             <FieldLabel htmlFor="password">Password</FieldLabel>
             <Input id="password" name="password" type="password" required autoComplete="current-password" />
+            <FieldDescription>Forgot it? Ask an admin for a reset link.</FieldDescription>
           </Field>
           <ErrorMessage error={login.error} />
           <Button type="submit" size="lg" className="w-full" disabled={login.isPending}>
@@ -104,7 +105,7 @@ export const InvitePage = ({ token }: { token: string }) => {
   });
   if (invite.error)
     return (
-      <AuthShell title="Invite not valid" description="Ask an admin for a new invite link.">
+      <AuthShell title="Link not valid" description="Ask an admin for a new link.">
         <ErrorMessage error={invite.error} />
         <Button asChild variant="outline" className="mt-4 w-full">
           <Link to="/">Go to sign in</Link>
@@ -118,7 +119,14 @@ export const InvitePage = ({ token }: { token: string }) => {
       </div>
     );
   return (
-    <AuthShell title={`Welcome, ${invite.data.name}`} description="Pick a password to finish setting up your account.">
+    <AuthShell
+      title={invite.data.reset ? "Reset password" : `Welcome, ${invite.data.name}`}
+      description={
+        invite.data.reset
+          ? "Pick a new password. You'll be signed out on your other devices."
+          : "Pick a password to finish setting up your account."
+      }
+    >
       <form onSubmit={(e) => accept.mutate(formValues(e))}>
         <FieldGroup>
           <Field>
@@ -132,7 +140,7 @@ export const InvitePage = ({ token }: { token: string }) => {
           </Field>
           <ErrorMessage error={accept.error} />
           <Button type="submit" size="lg" className="w-full" disabled={accept.isPending}>
-            {accept.isPending && <Spinner />} Create account
+            {accept.isPending && <Spinner />} {invite.data.reset ? "Set new password" : "Create account"}
           </Button>
         </FieldGroup>
       </form>

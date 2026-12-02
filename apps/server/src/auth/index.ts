@@ -85,3 +85,10 @@ export const createApiKey = () => {
   const key = `wag_${randomToken(24)}`;
   return { key, key_hash: sha256(key), key_hint: `${key.slice(0, 8)}…${key.slice(-4)}` };
 };
+
+const INVITE_DAYS = 7;
+/** One-time link token for /invite/<token>: a new user's invite, or a password reset. Only its hash is stored. */
+export const newInvite = () => {
+  const token = randomToken();
+  return { token, invite_hash: sha256(token), invite_expires_at: new Date(Date.now() + INVITE_DAYS * 864e5).toISOString() };
+};

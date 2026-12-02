@@ -6,11 +6,13 @@ import { streamSSE } from "hono/streaming";
 import { HTTPException } from "hono/http-exception";
 import QRCode from "qrcode";
 import { z } from "zod";
-import { hashPassword, randomToken, sha256, verifyPassword } from "../auth/crypto.ts";
+import { hashPassword, sha256, verifyPassword } from "../auth/crypto.ts";
+import { clearFailures, lockedFor, recordFailure } from "../auth/throttle.ts";
 import {
   createApiKey,
   endLoginSession,
   getCurrentUser,
+  newInvite,
   requireAdmin,
   requireUser,
   startLoginSession,
@@ -28,16 +30,13 @@ const email = z.string().trim().toLowerCase().email();
 const password = z.string().min(8, "Password must be at least 8 characters");
 const name = z.string().trim().min(1).max(100);
 
-const INVITE_DAYS = 7;
-/** Fresh invite token for a pending user; only its hash is stored, so the link can be shown once. */
-const newInvite = () => {
-  const token = randomToken();
-  return { token, invite_hash: sha256(token), invite_expires_at: new Date(Date.now() + INVITE_DAYS * 864e5).toISOString() };
-};
+/** Gravatar picture, or a 404 when they have none so the dashboard shows initials instead. */
+const gravatar = (email: string) => `https://gravatar.com/avatar/${sha256(email.trim().toLowerCase())}?s=128&d=404`;
+
 const findInvite = async (token: string) => {
   const user = await db
     .selectFrom("users")
-    .select(["id", "name", "email"])
+    .select(["id", "name", "email", "password_hash"])
     .where("invite_hash", "=", sha256(token))
     .where("invite_expires_at", ">", now())
     .executeTakeFirst();
@@ -67,7 +66,8 @@ export const rest = new Hono<AuthEnv>()
   /* ------------------------------ auth ------------------------------ */
   .get("/status", async (c) => {
     const anyUser = await db.selectFrom("users").select("id").limit(1).executeTakeFirst();
-    return c.json({ setupRequired: !anyUser, user: (await getCurrentUser(c)) ?? null });
+    const user = await getCurrentUser(c);
+    return c.json({ setupRequired: !anyUser, user: user ? { ...user, avatar: gravatar(user.email) } : null });
   })
   .post("/setup", validate("json", z.object({ name, email, password })), async (c) => {
     const p = c.req.valid("json");
@@ -88,13 +88,19 @@ export const rest = new Hono<AuthEnv>()
     return c.json({ ok: true });
   })
   .post("/login", validate("json", z.object({ email, password: z.string() })), async (c) => {
-    // ponytail: no login rate limiting yet; scrypt cost slows brute force. Add per-IP limiter before public exposure at scale.
     const p = c.req.valid("json");
+    const wait = lockedFor(p.email); // checked before the password, so a locked account can't be brute-forced either
+    if (wait) {
+      c.header("Retry-After", String(Math.ceil(wait / 1000)));
+      throw new HTTPException(429, { message: `Too many failed sign-ins. Try again in ${Math.ceil(wait / 60_000)} min.` });
+    }
     const user = await db.selectFrom("users").selectAll().where("email", "=", p.email).executeTakeFirst();
     if (!user || !(await verifyPassword(p.password, user.password_hash))) {
+      recordFailure(p.email);
       await audit(c, "auth.login_failed", null, p.email);
       throw new HTTPException(401, { message: "Invalid email or password" });
     }
+    clearFailures(p.email);
     await audit(c, "auth.login", null, user.email);
     await startLoginSession(c, user.id);
     return c.json({ ok: true });
@@ -106,8 +112,8 @@ export const rest = new Hono<AuthEnv>()
     return c.json({ ok: true });
   })
   .get("/invite/:token", async (c) => {
-    const { name, email } = await findInvite(c.req.param("token"));
-    return c.json({ name, email });
+    const { name, email, password_hash } = await findInvite(c.req.param("token"));
+    return c.json({ name, email, reset: !!password_hash });
   })
   .post("/invite/:token", validate("json", z.object({ password })), async (c) => {
     const user = await findInvite(c.req.param("token"));
@@ -116,7 +122,10 @@ export const rest = new Hono<AuthEnv>()
       .set({ password_hash: await hashPassword(c.req.valid("json").password), invite_hash: null, invite_expires_at: null })
       .where("id", "=", user.id)
       .execute();
-    await audit(c, "user.invite_accept", null, user.email);
+    // a reset may be because someone else knows the old password: sign out everywhere else
+    await db.deleteFrom("auth_sessions").where("user_id", "=", user.id).execute();
+    clearFailures(user.email);
+    await audit(c, user.password_hash ? "user.password_reset" : "user.invite_accept", null, user.email);
     await startLoginSession(c, user.id);
     return c.json({ ok: true });
   })
@@ -227,6 +236,7 @@ export const rest = new Hono<AuthEnv>()
         .then((rows) =>
           rows.map(({ password_hash, invite_expires_at, ...u }) => ({
             ...u,
+            avatar: gravatar(u.email),
             // null = active; otherwise when the pending invite expires
             invite: password_hash ? null : { expiresAt: invite_expires_at },
           })),
@@ -251,18 +261,21 @@ export const rest = new Hono<AuthEnv>()
       return c.json({ token });
     },
   )
-  /** New link for a pending invite (lost or expired); the old one stops working. */
+  /**
+   * New invite link for a pending user, or a password reset link for an active one; any older link stops working.
+   * Not for the owner: an admin could take over the owner account. The owner uses `reset-password` on the server.
+   */
   .post("/users/:id/invite", requireAdmin, async (c) => {
     const { token, ...invite } = newInvite();
     const row = await db
       .updateTable("users")
       .set(invite)
       .where("id", "=", c.req.param("id"))
-      .where("password_hash", "=", "")
-      .returning("email")
+      .where("role", "!=", "owner")
+      .returning(["email", "password_hash"])
       .executeTakeFirst();
-    if (!row) throw new HTTPException(404, { message: "No pending invite for this user" });
-    await audit(c, "user.invite", row.email);
+    if (!row) throw new HTTPException(404, { message: "User not found" });
+    await audit(c, row.password_hash ? "user.password_reset_link" : "user.invite", row.email);
     return c.json({ token });
   })
   .delete("/users/:id", requireAdmin, async (c) => {

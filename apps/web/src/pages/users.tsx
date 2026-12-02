@@ -1,20 +1,37 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Link2, Plus } from "lucide-react";
+import { Copy, KeyRound, Link2, MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { api, call } from "@/api";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Confirm, ErrorMessage, formatDate, formValues, initials, PageHeader } from "@/lib/helpers";
+import { ErrorMessage, formatDate, formValues, initials, PageHeader } from "@/lib/helpers";
 
 const roleBadge = {
   owner: "default",
@@ -27,14 +44,16 @@ const inviteUrl = (token: string) => `${location.origin}/invite/${token}`;
 export const UsersPage = ({ me }: { me: { id: string } }) => {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const [link, setLink] = useState<string | null>(null);
+  const [link, setLink] = useState<{ url: string; reset: boolean } | null>(null);
+  // the confirm dialog lives outside the menu: a dialog inside a menu item unmounts when the menu closes
+  const [removing, setRemoving] = useState<{ id: string; name: string; pending: boolean } | null>(null);
   const users = useQuery({ queryKey: ["users"], queryFn: () => call(api.users.$get()) });
 
-  // the server only keeps a hash, so "copy link" mints a new one (and the old link stops working)
+  // the server only keeps a hash, so every link is a new one (and the old link stops working)
   const relink = useMutation({
-    mutationFn: (id: string) => call(api.users[":id"].invite.$post({ param: { id } })),
-    onSuccess: ({ token }) => {
-      setLink(inviteUrl(token));
+    mutationFn: (u: { id: string; reset: boolean }) => call(api.users[":id"].invite.$post({ param: { id: u.id } })),
+    onSuccess: ({ token }, u) => {
+      setLink({ url: inviteUrl(token), reset: u.reset });
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },
     onError: (e) => toast.error(e.message),
@@ -81,6 +100,7 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
                   <TableCell className="pl-6">
                     <div className="flex items-center gap-3">
                       <Avatar>
+                        <AvatarImage src={u.avatar} alt="" />
                         <AvatarFallback className="bg-primary/10 text-xs text-primary">{initials(u.name)}</AvatarFallback>
                       </Avatar>
                       <div className="min-w-0">
@@ -105,23 +125,30 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
                     </div>
                   </TableCell>
                   <TableCell className="hidden text-muted-foreground md:table-cell">{formatDate(u.created_at)}</TableCell>
-                  <TableCell className="pr-6 text-right whitespace-nowrap">
-                    {u.invite && (
-                      <Button variant="ghost" size="sm" disabled={relink.isPending} onClick={() => relink.mutate(u.id)}>
-                        <Link2 /> New link
-                      </Button>
-                    )}
+                  <TableCell className="pr-6 text-right">
                     {u.role !== "owner" && u.id !== me.id && (
-                      <Confirm
-                        title={u.invite ? `Cancel the invite for ${u.name}?` : `Remove ${u.name}?`}
-                        description={u.invite ? "Their invite link stops working." : "They will be signed out and lose access to this gateway."}
-                        action={u.invite ? "Cancel invite" : "Remove user"}
-                        onConfirm={() => remove.mutate(u.id)}
-                      >
-                        <Button variant="ghost" size="sm" className="text-muted-foreground hover:text-destructive">
-                          {u.invite ? "Cancel" : "Remove"}
-                        </Button>
-                      </Confirm>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${u.name}`} disabled={relink.isPending}>
+                            {relink.isPending && relink.variables?.id === u.id ? <Spinner /> : <MoreHorizontal />}
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-48">
+                          {u.invite ? (
+                            <DropdownMenuItem onSelect={() => relink.mutate({ id: u.id, reset: false })}>
+                              <Link2 /> New invite link
+                            </DropdownMenuItem>
+                          ) : (
+                            <DropdownMenuItem onSelect={() => relink.mutate({ id: u.id, reset: true })}>
+                              <KeyRound /> Reset password
+                            </DropdownMenuItem>
+                          )}
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem variant="destructive" onSelect={() => setRemoving({ id: u.id, name: u.name, pending: !!u.invite })}>
+                            <Trash2 /> {u.invite ? "Cancel invite" : "Remove user"}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
                     )}
                   </TableCell>
                 </TableRow>
@@ -131,26 +158,45 @@ export const UsersPage = ({ me }: { me: { id: string } }) => {
         </Card>
       )}
 
-      <InviteDialog open={open} onOpenChange={setOpen} onInvited={(token) => setLink(inviteUrl(token))} />
+      <InviteDialog open={open} onOpenChange={setOpen} onInvited={(token) => setLink({ url: inviteUrl(token), reset: false })} />
       <InviteLinkDialog link={link} onClose={() => setLink(null)} />
+      <AlertDialog open={!!removing} onOpenChange={(o) => !o && setRemoving(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{removing?.pending ? `Cancel the invite for ${removing.name}?` : `Remove ${removing?.name}?`}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {removing?.pending ? "Their invite link stops working." : "They will be signed out and lose access to this gateway."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => remove.mutate(removing!.id)}>
+              {removing?.pending ? "Cancel invite" : "Remove user"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
 };
 
-const InviteLinkDialog = ({ link, onClose }: { link: string | null; onClose: () => void }) => (
+const InviteLinkDialog = ({ link, onClose }: { link: { url: string; reset: boolean } | null; onClose: () => void }) => (
   <Dialog open={!!link} onOpenChange={(o) => !o && onClose()}>
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
-        <DialogTitle>Invite link</DialogTitle>
+        <DialogTitle>{link?.reset ? "Password reset link" : "Invite link"}</DialogTitle>
         <DialogDescription>
-          Send this link to them; they pick their own password. It works once, expires in 7 days, and is only shown now.
+          {link?.reset
+            ? "Send this link to them to set a new password; their current password keeps working until they do."
+            : "Send this link to them; they pick their own password."}{" "}
+          It works once, expires in 7 days, and is only shown now.
         </DialogDescription>
       </DialogHeader>
       <div className="flex gap-2">
-        <Input readOnly value={link ?? ""} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" aria-label="Invite link" />
+        <Input readOnly value={link?.url ?? ""} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" aria-label="Link" />
         <Button
           onClick={() =>
-            navigator.clipboard.writeText(link!).then(
+            navigator.clipboard.writeText(link!.url).then(
               () => toast.success("Link copied"),
               () => toast.error("Couldn't copy"),
             )
