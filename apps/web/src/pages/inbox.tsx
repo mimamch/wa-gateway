@@ -569,6 +569,18 @@ const Conversation = ({
     const el = scroller.current;
     if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [lastId, messages.data?.length, file, draft]); // file/draft: the bars above the composer shrink the list
+  // images, videos and polls get their height only after they load: follow them down while pinned
+  const content = useRef<HTMLDivElement>(null);
+  const loaded = Boolean(messages.data);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !content.current) return;
+    const follow = new ResizeObserver(() => {
+      if (pinned.current) el.scrollTop = el.scrollHeight;
+    });
+    follow.observe(content.current);
+    return () => follow.disconnect();
+  }, [loaded]);
 
   return (
     <div
@@ -642,7 +654,7 @@ const Conversation = ({
         {!messages.data ? (
           <Spinner className="mx-auto mt-10 size-6 text-muted-foreground" />
         ) : (
-          <div className="space-y-1">
+          <div ref={content} className="space-y-1">
             {messages.data.length >= limit && (
               <div className="pb-3 text-center">
                 <Button
