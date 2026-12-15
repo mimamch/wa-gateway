@@ -13,13 +13,14 @@ import { PageHeader } from "@/lib/helpers";
 
 type MonitorEvent = { id: number; at: string; session: string; event: string; data: Record<string, unknown> };
 
-const EVENT_TYPES = ["message.received", "message.sent", "message.status", "session.status"] as const;
+const EVENT_TYPES = ["message.received", "message.sent", "message.status", "call", "session.status"] as const;
 const KEEP = 500;
 
 const eventBadge: Record<string, string> = {
   "message.received": "bg-primary/10 text-primary",
   "message.sent": "bg-sky-500/10 text-sky-600 dark:text-sky-400",
   "message.status": "bg-muted text-muted-foreground",
+  call: "bg-violet-500/10 text-violet-700 dark:text-violet-400",
   "session.status": "bg-amber-500/10 text-amber-700 dark:text-amber-400",
 };
 
@@ -28,6 +29,11 @@ const who = (jid: unknown) => (typeof jid === "string" ? jid.split("@")[0] : "")
 const summary = ({ event, data }: MonitorEvent) => {
   if (event === "session.status") return String(data.status);
   if (event === "message.status") return `${String(data.id)} → ${String(data.status)}`;
+  if (event === "call") {
+    const kind = data.is_video ? "video call" : "voice call";
+    const took = data.duration != null ? ` (${String(data.duration)}s)` : "";
+    return `${kind} ${data.from_me ? "to" : "from"} ${who(data.chat)}${data.is_group ? ` (${who(data.from)})` : ""}: ${String(data.status)}${took}`;
+  }
   const body = (data.text as string | null) || `[${String(data.type)}]`;
   return `${data.from_me ? "to" : "from"} ${who(data.chat)}${data.is_group ? ` (${who(data.from)})` : ""}: ${body}`;
 };

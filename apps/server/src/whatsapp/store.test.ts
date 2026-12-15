@@ -218,3 +218,46 @@ test("presence updates are forwarded under the phone-number chat", async () => {
   inboxEvents.off("presence", on);
   assert.deepEqual(got, [{ session: S, chat: PN, from: PN, state: "composing" }]);
 });
+
+test("calls become one timeline row that follows the call", async () => {
+  const { persistCall } = await import("./store.ts");
+  const S3 = "calls";
+  const at = (s: number) => new Date((now + s) * 1000);
+  const call = (id: string, status: string, s: number, over: Record<string, unknown> = {}) =>
+    persistCall(S3, sock, { id, chatId: "111@lid", from: "111@lid", status, date: at(s), offline: false, ...over } as never);
+  const row = (id: string) =>
+    db.selectFrom("wa_messages").selectAll().where("session_id", "=", S3).where("id", "=", id).executeTakeFirstOrThrow();
+
+  // answered: duration from accept to terminate
+  await call("c1", "offer", 0);
+  assert.equal((await row("c1")).text, "Incoming voice call");
+  assert.equal(await call("c1", "ringing", 1), null, "noise ignored");
+  await call("c1", "accept", 5);
+  const end = await call("c1", "terminate", 156);
+  assert.equal(end?.duration, 151);
+  assert.equal(end?.chat, PN);
+  assert.equal(end?.timestamp, now);
+  const answered = await row("c1");
+  assert.deepEqual([answered.type, answered.text, answered.chat_jid, answered.timestamp], ["call", "Voice call · 2:31", PN, now]);
+  const again = await call("c1", "terminate", 157);
+  assert.equal(again?.status, "terminate", "repeats still reach webhooks");
+  assert.equal((await row("c1")).text, "Voice call · 2:31", "but don't change the timeline");
+
+  // missed video call: counts as unread, chat preview follows
+  await call("c2", "offer", 200, { isVideo: true });
+  assert.equal((await call("c2", "timeout", 230))?.duration, null);
+  assert.equal((await row("c2")).text, "Missed video call");
+  const c = await db.selectFrom("wa_chats").selectAll().where("session_id", "=", S3).where("jid", "=", PN).executeTakeFirstOrThrow();
+  assert.deepEqual([c.unread_count, c.last_message], [1, "Missed video call"]);
+
+  // declined, then WhatsApp ends it: both reach webhooks, the row stays "Declined"
+  await call("c3", "offer", 300);
+  await call("c3", "reject", 302);
+  assert.equal((await call("c3", "terminate", 303))?.status, "terminate");
+  assert.equal((await row("c3")).text, "Declined voice call");
+
+  // never saw the offer: still reported, and still lands in the timeline
+  const lone = await call("c4", "terminate", 400);
+  assert.deepEqual([lone?.status, lone?.duration, lone?.chat], ["terminate", null, PN]);
+  assert.equal((await row("c4")).text, "Missed voice call");
+});

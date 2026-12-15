@@ -65,6 +65,19 @@ const messageExample = {
   timestamp: 1764584460,
 };
 
+const callExample = {
+  id: "A1B2C3D4E5F6",
+  chat: "628123456789@s.whatsapp.net",
+  from: "628123456789@s.whatsapp.net",
+  from_me: false,
+  is_video: false,
+  is_group: false,
+  status: "terminate",
+  timestamp: 1764584460,
+  duration: 151,
+  offline: false,
+};
+
 export const document = {
   openapi: "3.1.0",
   info: {
@@ -122,7 +135,9 @@ export const document = {
           ? { status: "connected" }
           : event === "message.status"
             ? { id: "3EB0C4F1A2", chat: "628123456789@s.whatsapp.net", from_me: true, status: "read" }
-            : { ...messageExample, from_me: event === "message.sent" },
+            : event === "call"
+              ? callExample
+              : { ...messageExample, from_me: event === "message.sent" },
       ),
     ]),
   ),

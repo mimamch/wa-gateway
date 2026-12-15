@@ -21,6 +21,7 @@ Each webhook gets its own **signing secret** (`whsec_…`) to verify requests. U
 | `message.received` | A message arrives. Photos, videos, audio and documents are downloaded first and linked in `media`. |
 | `message.sent` | A message is sent, from the API, the inbox or the phone itself. |
 | `message.status` | A message you sent is delivered, read or played. |
+| `call` | A call comes in, is answered, declined, missed or ends. Calls also show up in the inbox timeline. |
 | `session.status` | A session is connecting, connected or disconnected. |
 
 ## Payload
@@ -64,6 +65,21 @@ Every request has the same envelope:
 }
 ```
 
+```json [call]
+{
+  "id": "A1B2C3D4E5F6",
+  "chat": "6281234567890@s.whatsapp.net",
+  "from": "6281234567890@s.whatsapp.net",
+  "from_me": false,
+  "is_video": false,
+  "is_group": false,
+  "status": "terminate",
+  "timestamp": 1764584460,
+  "duration": 151,
+  "offline": false
+}
+```
+
 ```json [session.status]
 { "status": "connected" }
 ```
@@ -83,6 +99,8 @@ Fields of a message:
 | `timestamp` | Unix seconds. |
 
 `status` in `message.status` is one of `server`, `delivered`, `read`, `played` (voice notes) or `error`.
+
+`status` in `call` is `offer` (ringing), `accept` (answered, on the phone or another device), `reject` (declined), `timeout` (missed) or `terminate` (ended). One call sends several events with the same `id`; `timestamp` is when it started. `duration` is the seconds talked, set only on `terminate` of an answered call. Every status WhatsApp reports is sent, also ones that arrive after a restart or reconnect (then `offline` is `true`), so the same status can come twice. The gateway can't answer calls or hear them.
 
 ## Verifying requests
 

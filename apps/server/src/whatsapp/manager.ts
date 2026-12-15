@@ -4,6 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
+  WAMessageStubType,
   type WAMessage,
   type WAMessageKey,
   type WASocket,
@@ -14,7 +15,7 @@ import { db, now } from "../db/index.ts";
 import { env } from "../env.ts";
 import { useDbAuthState } from "./auth-state.ts";
 import { RECEIPT_STATUSES, type ReceiptStatus } from "./message-info.ts";
-import { deleteInboxData, getStoredMessage, persistEvents } from "./store.ts";
+import { deleteInboxData, getStoredMessage, persistCall, persistEvents, type CallInfo } from "./store.ts";
 
 export type SessionStatus = "connecting" | "connected" | "disconnected";
 
@@ -35,7 +36,16 @@ type Events = {
   status: [sessionId: string, status: SessionStatus];
   message: [sessionId: string, message: WAMessage];
   receipt: [sessionId: string, key: WAMessageKey, status: ReceiptStatus];
+  call: [sessionId: string, call: CallInfo];
 };
+
+// Baileys turns missed and group calls into messages too; the `call` event already covers them
+const CALL_STUBS: (number | null | undefined)[] = [
+  WAMessageStubType.CALL_MISSED_VOICE,
+  WAMessageStubType.CALL_MISSED_VIDEO,
+  WAMessageStubType.CALL_MISSED_GROUP_VOICE,
+  WAMessageStubType.CALL_MISSED_GROUP_VIDEO,
+];
 
 /** Webhooks (and later SSE/logging) subscribe here. */
 export const waEvents = new EventEmitter<Events>();
@@ -136,12 +146,17 @@ const connect = async (id: string, phoneNumber?: string) => {
     // "notify" = new messages (incl. ones sent from the phone); "append" + fromMe = sent through this gateway
     const upsert = events["messages.upsert"];
     for (const message of upsert?.messages ?? []) {
-      if (message.message?.protocolMessage) continue;
+      if (message.message?.protocolMessage || message.message?.call || CALL_STUBS.includes(message.messageStubType)) continue;
       if (upsert!.type === "notify" || message.key.fromMe) waEvents.emit("message", id, message);
     }
 
     for (const { key, update: u } of events["messages.update"] ?? []) {
       if (u.status != null) waEvents.emit("receipt", id, key, RECEIPT_STATUSES[u.status] ?? "error");
+    }
+
+    for (const c of events.call ?? []) {
+      const call = await persistCall(id, sock, c).catch((e) => console.error(`[${id}] call store failed`, e));
+      if (call) waEvents.emit("call", id, call);
     }
   });
 };

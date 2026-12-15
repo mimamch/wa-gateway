@@ -36,6 +36,7 @@ const EVENTS = [
   { id: "message.received", label: "Message received", hint: "Incoming messages, with downloaded media" },
   { id: "message.sent", label: "Message sent", hint: "Messages sent from the API or the phone" },
   { id: "message.status", label: "Message status", hint: "Delivered / read receipts" },
+  { id: "call", label: "Calls", hint: "Incoming, answered, declined, missed, ended (with duration)" },
   { id: "session.status", label: "Session status", hint: "Connecting, connected, disconnected" },
 ] as const;
 type EventId = (typeof EVENTS)[number]["id"];

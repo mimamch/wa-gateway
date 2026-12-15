@@ -19,6 +19,8 @@ import {
   Music,
   Paperclip,
   Pencil,
+  Phone,
+  PhoneMissed,
   Pin,
   Play,
   Search,
@@ -27,6 +29,7 @@ import {
   Trash2,
   UserRound,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -661,7 +664,8 @@ const Conversation = ({
             {messages.data.map((m, i) => {
               const prev = messages.data[i - 1];
               const newDay = !prev || dayStart(new Date(prev.timestamp * 1000)) !== dayStart(new Date(m.timestamp * 1000));
-              const grouped = !newDay && prev?.fromMe === m.fromMe && prev?.sender?.jid === m.sender?.jid;
+              const grouped =
+                !newDay && prev?.type !== "call" && prev?.fromMe === m.fromMe && prev?.sender?.jid === m.sender?.jid;
               return (
                 <div key={m.id} id={`msg-${m.id}`} className="rounded-lg">
                   {newDay && (
@@ -671,7 +675,11 @@ const Conversation = ({
                       </span>
                     </div>
                   )}
-                  <Bubble m={m} showSender={isGroup && !m.fromMe && !grouped} spaced={!grouped} a={actions} />
+                  {m.type === "call" ? (
+                    <CallNote m={m} />
+                  ) : (
+                    <Bubble m={m} showSender={isGroup && !m.fromMe && !grouped} spaced={!grouped} a={actions} />
+                  )}
                 </div>
               );
             })}
@@ -1094,6 +1102,23 @@ const PollView = ({ poll }: { poll: NonNullable<Message["poll"]> }) => {
       <p className="text-xs text-muted-foreground">
         {total} {total === 1 ? "vote" : "votes"}
       </p>
+    </div>
+  );
+};
+
+/** A call, as a centered line in the timeline; the server keeps `text` up to date ("Voice call · 2:31", "Missed video call"). */
+const CallNote = ({ m }: { m: Message }) => {
+  const text = m.text ?? "Call";
+  const missed = /^(Missed|Declined|Unanswered)/.test(text);
+  const Icon = missed ? PhoneMissed : /video/i.test(text) ? Video : Phone;
+  return (
+    <div className="flex justify-center py-1.5">
+      <span className="flex items-center gap-1.5 rounded-md bg-background/80 px-2.5 py-1 text-xs text-muted-foreground shadow-xs">
+        <Icon className={cx("size-3.5", missed && "text-destructive")} />
+        {text}
+        {m.sender && !m.fromMe && <span>· {m.sender.name}</span>}
+        <span>· {clock(m.timestamp)}</span>
+      </span>
     </div>
   );
 };

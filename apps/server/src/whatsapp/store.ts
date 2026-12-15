@@ -8,6 +8,7 @@ import {
   WAMessageStubType,
   proto,
   type BaileysEventMap,
+  type WACallEvent,
   type WAMessage,
   type WAMessageKey,
   type WASocket,
@@ -108,8 +109,8 @@ const storeMessage = async (session: string, sock: WASocket, m: WAMessage, isNew
   if (ignored(remote) || !m.key.id) return null;
   const type = messageType(m.message);
   // protocol (edits/revokes arrive as messages.update), reactions (messages.reaction), poll votes (applyPollVote),
-  // key distribution, stubs
-  if (["unknown", "protocol", "reaction", "pollUpdate", "encEventResponse", "senderKeyDistribution"].includes(type)) return null;
+  // key distribution, stubs, Baileys' own call notices (calls are stored by persistCall)
+  if (["unknown", "protocol", "reaction", "pollUpdate", "encEventResponse", "senderKeyDistribution", "call"].includes(type)) return null;
 
   const chat = await canonicalJid(sock, remote!, m.key.remoteJidAlt);
   const fromMe = Boolean(m.key.fromMe);
@@ -346,6 +347,119 @@ export const persistEvents = async (session: string, sock: WASocket, ev: Partial
 
   if (changed.has(null)) inboxEvents.emit("change", { session, chat: null });
   else for (const chat of changed) inboxEvents.emit("change", { session, chat });
+};
+
+/* ----------------------------------- calls ----------------------------------- */
+
+export type CallInfo = {
+  id: string;
+  chat: string;
+  from: string;
+  from_me: boolean;
+  is_video: boolean;
+  is_group: boolean;
+  status: CallStatus;
+  /** unix seconds the call started (when the gateway first heard of it) */
+  timestamp: number;
+  /** seconds talked; only on `terminate` of an answered call */
+  duration: number | null;
+  /** happened while the gateway was offline */
+  offline: boolean;
+};
+type CallStatus = "offer" | "accept" | "reject" | "timeout" | "terminate";
+/** Kept in the row's `raw`, so a call that spans a restart still ends with the right text and duration. */
+type CallState = { status: CallStatus; from: string; video: boolean; group: boolean; answeredAt: number | null };
+
+// the rest (ringing, transport, …) is noise; the timeline only moves forward: offer → accept → an ending
+const CALL_RANK: Record<string, number> = { offer: 0, accept: 1, reject: 2, timeout: 2, terminate: 2 };
+
+const talkTime = (s: number) => new Date(s * 1000).toISOString().slice(s >= 3600 ? 11 : 14, 19).replace(/^0/, "");
+
+const callText = (c: CallState, fromMe: boolean, duration: number | null) => {
+  const kind = c.video ? "video call" : "voice call";
+  if (c.status === "offer") return `${fromMe ? "Outgoing" : "Incoming"} ${kind}`;
+  if (c.status === "accept") return `${c.video ? "Video" : "Voice"} call · in progress`;
+  if (c.status === "reject") return `Declined ${kind}`;
+  if (duration != null) return `${c.video ? "Video" : "Voice"} call · ${talkTime(duration)}`;
+  return fromMe ? `Unanswered ${kind}` : `Missed ${kind}`;
+};
+
+/**
+ * Keeps one inbox row per call (id = call id) that follows the call: incoming → in progress → "Voice call · 2:31"
+ * or "Missed voice call". @returns what the `call` webhook sends (every status WhatsApp reports), null for noise.
+ */
+export const persistCall = async (session: string, sock: WASocket, c: WACallEvent): Promise<CallInfo | null> => {
+  if (!(c.status in CALL_RANK)) return null;
+  const status = c.status as CallStatus;
+  const at = Math.floor(c.date.getTime() / 1000);
+  const row = await db
+    .selectFrom("wa_messages")
+    .select(["chat_jid", "from_me", "timestamp", "raw"])
+    .where("session_id", "=", session)
+    .where("id", "=", c.id)
+    .where("type", "=", "call")
+    .executeTakeFirst();
+
+  let chat: string, fromMe: boolean, ts: number, prev: CallState;
+  if (row) {
+    [chat, fromMe, ts] = [row.chat_jid, Boolean(row.from_me), row.timestamp];
+    prev = (JSON.parse(row.raw) as { call: CallState }).call;
+  } else {
+    // normally the offer; anything else means we missed the start (offline, or a status WhatsApp never sent)
+    const from = await canonicalJid(sock, c.from, c.callerPn);
+    const me = [sock.user?.id, sock.user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
+    fromMe = me.includes(jidNormalizedUser(c.from));
+    chat = c.groupJid ? jidNormalizedUser(c.groupJid) : fromMe ? await canonicalJid(sock, c.chatId) : from;
+    ts = at;
+    prev = { status, from, video: Boolean(c.isVideo), group: Boolean(c.isGroup), answeredAt: null };
+  }
+  const answeredAt = prev.answeredAt ?? (status === "accept" ? at : null);
+  const duration = status === "terminate" && answeredAt != null ? Math.max(0, at - answeredAt) : null;
+
+  // repeats and statuses after the call ended (terminate after reject) still go to webhooks, not to the timeline
+  if (!row || CALL_RANK[status]! > CALL_RANK[prev.status]!) {
+    const state: CallState = { ...prev, status, answeredAt };
+    const text = callText(state, fromMe, duration);
+    const raw = stringify({ key: { remoteJid: c.chatId, id: c.id, fromMe }, messageTimestamp: ts, call: state });
+    await db
+      .insertInto("wa_messages")
+      .values({
+        session_id: session,
+        chat_jid: chat,
+        id: c.id,
+        from_me: fromMe ? 1 : 0,
+        sender_jid: fromMe ? null : prev.from,
+        sender_name: null,
+        type: "call",
+        text,
+        media_kind: null,
+        media_mime: null,
+        media_name: null,
+        status: null,
+        reactions: null,
+        edited: 0,
+        timestamp: ts,
+        raw,
+      })
+      .onConflict((oc) => oc.columns(["session_id", "chat_jid", "id"]).doUpdateSet({ text, raw }))
+      .execute();
+    const missed = !fromMe && (status === "timeout" || (status === "terminate" && duration == null));
+    await touchChat(session, sock, chat, { ts, preview: text, fromMe, unread: missed ? 1 : 0 });
+    inboxEvents.emit("change", { session, chat });
+  }
+
+  return {
+    id: c.id,
+    chat,
+    from: prev.from,
+    from_me: fromMe,
+    is_video: prev.video,
+    is_group: prev.group,
+    status,
+    timestamp: ts,
+    duration,
+    offline: c.offline,
+  };
 };
 
 /** Baileys `getMessage`: lets it re-send / decrypt retries and polls from what we stored. */
