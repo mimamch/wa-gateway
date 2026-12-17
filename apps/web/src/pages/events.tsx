@@ -28,11 +28,10 @@ const who = (jid: unknown) => (typeof jid === "string" ? jid.split("@")[0] : "")
 
 const summary = ({ event, data }: MonitorEvent) => {
   if (event === "session.status") return String(data.status);
-  if (event === "message.status") return `${String(data.id)} → ${String(data.status)}`;
+  if (event === "message.status") return `${String(data.id)} → ${String(data.status)}${data.result ? ` · ${String(data.result)}` : ""}${data.duration != null ? ` (${String(data.duration)}s)` : ""}`;
   if (event === "call") {
     const kind = data.is_video ? "video call" : "voice call";
-    const took = data.duration != null ? ` (${String(data.duration)}s)` : "";
-    return `${kind} ${data.from_me ? "to" : "from"} ${who(data.chat)}${data.is_group ? ` (${who(data.from)})` : ""}: ${String(data.status)}${took}`;
+    return `${kind} ${data.from_me ? "to" : "from"} ${who(data.chat)}${data.is_group ? ` (${who(data.from)})` : ""}: ${String(data.status)}`;
   }
   const body = (data.text as string | null) || `[${String(data.type)}]`;
   return `${data.from_me ? "to" : "from"} ${who(data.chat)}${data.is_group ? ` (${who(data.from)})` : ""}: ${body}`;

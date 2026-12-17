@@ -73,9 +73,10 @@ Every request has the same envelope:
   "from_me": false,
   "is_video": false,
   "is_group": false,
-  "status": "terminate",
-  "timestamp": 1764584460,
+  "status": "ended",
+  "result": "connected",
   "duration": 151,
+  "timestamp": 1764584460,
   "offline": false
 }
 ```
@@ -100,7 +101,18 @@ Fields of a message:
 
 `status` in `message.status` is one of `server`, `delivered`, `read`, `played` (voice notes) or `error`.
 
-`status` in `call` is `offer` (ringing), `accept` (answered, on the phone or another device), `reject` (declined), `timeout` (missed) or `terminate` (ended). One call sends several events with the same `id`; `timestamp` is when it started. `duration` is the seconds talked, set only on `terminate` of an answered call. Every status WhatsApp reports is sent, also ones that arrive after a restart or reconnect (then `offline` is `true`), so the same status can come twice. The gateway can't answer calls or hear them.
+`status` in `call` follows the call as WhatsApp reports it to a linked device, several events with the same `id`:
+
+| `status` | |
+| --- | --- |
+| `offer` | A call comes in. |
+| `accept` | It was answered on the phone (or another device). Arrives together with `terminate`, in either order. |
+| `reject` | It was declined. |
+| `timeout` | Nobody answered. |
+| `terminate` | It stopped ringing on this device: answered elsewhere, declined, or the caller hung up. Not the end of the conversation. |
+| `ended` | The phone's call log, sent after the call is over. Final: `result` is WhatsApp's outcome (`connected`, `missed`, `rejected`, `cancelled`, …) and `duration` the seconds talked (answered calls only). Calls made from the phone only send this one. |
+
+`result` and `duration` are `null` on every status but `ended`. `timestamp` is when the call started. Events that arrive after a restart or reconnect are sent too (with `offline: true`), so a status can come twice. The gateway can't answer calls or hear them.
 
 ## Verifying requests
 

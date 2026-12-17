@@ -1121,7 +1121,7 @@ const PollView = ({ poll }: { poll: NonNullable<Message["poll"]> }) => {
 /** A call, as a centered line in the timeline; the server keeps `text` up to date ("Voice call · 2:31", "Missed video call"). */
 const CallNote = ({ m }: { m: Message }) => {
   const text = m.text ?? "Call";
-  const missed = /^(Missed|Declined|Unanswered)/.test(text);
+  const missed = /^(Missed|Declined|Unanswered|Cancelled)/.test(text);
   const Icon = missed ? PhoneMissed : /video/i.test(text) ? Video : Phone;
   return (
     <div className="flex justify-center py-1.5">

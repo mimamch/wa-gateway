@@ -185,7 +185,7 @@ Add webhooks in the dashboard under **Webhooks**. Each one has a URL, a session 
 | `message.received` | A message arrives (media is downloaded and linked)    |
 | `message.sent`     | A message is sent from the API or from the phone      |
 | `message.status`   | A sent message is delivered / read                    |
-| `call`             | A call rings, is answered, missed or ends (duration)  |
+| `call`             | A call rings, is answered, declined, missed or ends   |
 | `session.status`   | A session is connecting, connected or disconnected    |
 
 Every delivery is a JSON `POST`:

@@ -15,7 +15,15 @@ import { db, now } from "../db/index.ts";
 import { env } from "../env.ts";
 import { useDbAuthState } from "./auth-state.ts";
 import { RECEIPT_STATUSES, type ReceiptStatus } from "./message-info.ts";
-import { deleteInboxData, getStoredMessage, persistCall, persistEvents, type CallInfo } from "./store.ts";
+import {
+  deleteInboxData,
+  getStoredMessage,
+  persistCall,
+  persistCallLog,
+  persistEvents,
+  type CallInfo,
+  type CallLogEvent,
+} from "./store.ts";
 
 export type SessionStatus = "connecting" | "connected" | "disconnected";
 
@@ -156,6 +164,12 @@ const connect = async (id: string, phoneNumber?: string) => {
 
     for (const c of events.call ?? []) {
       const call = await persistCall(id, sock, c).catch((e) => console.error(`[${id}] call store failed`, e));
+      if (call) waEvents.emit("call", id, call);
+    }
+    // our Baileys patch: the phone's call log, which has the outcome and duration (see patches/)
+    const log = (events as { "call.log"?: CallLogEvent })["call.log"];
+    if (log) {
+      const call = await persistCallLog(id, sock, log).catch((e) => console.error(`[${id}] call log store failed`, e));
       if (call) waEvents.emit("call", id, call);
     }
   });

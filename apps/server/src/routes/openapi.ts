@@ -72,9 +72,10 @@ const callExample = {
   from_me: false,
   is_video: false,
   is_group: false,
-  status: "terminate",
-  timestamp: 1764584460,
+  status: "ended",
+  result: "connected",
   duration: 151,
+  timestamp: 1764584460,
   offline: false,
 };
 

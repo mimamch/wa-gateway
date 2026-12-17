@@ -1,3 +1,18 @@
+diff --git a/lib/Utils/chat-utils.js b/lib/Utils/chat-utils.js
+index c30265d36671bacd25a8c456cafedcd9fc2fdd9a..140f59899fe4eb34ebb5af9dd53ebaa8df732c3e 100644
+--- a/lib/Utils/chat-utils.js
++++ b/lib/Utils/chat-utils.js
+@@ -850,6 +850,10 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
+             value: action.privacySettingChannelsPersonalisedRecommendationAction
+         });
+     }
++    else if (action?.callLogAction?.callLogRecord) {
++        // wa-gateway: the phone's call log; the only place a linked device learns call durations
++        ev.emit('call.log', { record: action.callLogAction.callLogRecord, initial: isInitialSync });
++    }
+     else {
+         logger?.debug({ syncAction, id }, 'unprocessable update');
+     }
 diff --git a/lib/Utils/validate-connection.js b/lib/Utils/validate-connection.js
 index 6a65a7354be67ac7ab7b2c3c6c0802ce56b08347..01cb9cf13a8dd81b18a6d23cc5b060fd13c80c72 100644
 --- a/lib/Utils/validate-connection.js

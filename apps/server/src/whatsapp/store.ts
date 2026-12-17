@@ -359,107 +359,166 @@ export type CallInfo = {
   is_video: boolean;
   is_group: boolean;
   status: CallStatus;
-  /** unix seconds the call started (when the gateway first heard of it) */
-  timestamp: number;
-  /** seconds talked; only on `terminate` of an answered call */
+  /** on `ended`: WhatsApp's outcome (connected, missed, rejected, cancelled, …); otherwise null */
+  result: string | null;
+  /** on `ended` of an answered call: seconds talked; otherwise null */
   duration: number | null;
+  /** unix seconds the call started */
+  timestamp: number;
   /** happened while the gateway was offline */
   offline: boolean;
 };
-type CallStatus = "offer" | "accept" | "reject" | "timeout" | "terminate";
-/** Kept in the row's `raw`, so a call that spans a restart still ends with the right text and duration. */
-type CallState = { status: CallStatus; from: string; video: boolean; group: boolean; answeredAt: number | null };
+type CallStatus = "offer" | "accept" | "reject" | "timeout" | "terminate" | "ended";
+/** Kept in the row's `raw`, so later statuses (and the call log) find what earlier ones learned. */
+type CallState = { status: CallStatus; from: string; video: boolean; group: boolean; result: string | null; duration: number | null };
 
-// the rest (ringing, transport, …) is noise; the timeline only moves forward: offer → accept → an ending
-const CALL_RANK: Record<string, number> = { offer: 0, accept: 1, reject: 2, timeout: 2, terminate: 2 };
+/** What the patched Baileys emits for the phone's call log (app-state sync), see patches/. */
+export type CallLogEvent = { record: proto.ICallLogRecord; initial: boolean };
+
+// Live call stanzas only tell a linked device how the ringing ended (answering on the phone sends accept +
+// terminate together, in either order) and nothing when the talk ends; calls made from the phone send none.
+// The phone's call log arrives after the call and is final: offer < missed < answered < declined < ended.
+const CALL_RANK: Record<string, number> = { offer: 0, timeout: 1, terminate: 1, accept: 2, reject: 3, ended: 4 };
+const ANSWERED = ["connected", "acceptedelsewhere"];
 
 const talkTime = (s: number) => new Date(s * 1000).toISOString().slice(s >= 3600 ? 11 : 14, 19).replace(/^0/, "");
 
-const callText = (c: CallState, fromMe: boolean, duration: number | null) => {
+const callText = (c: CallState, fromMe: boolean) => {
   const kind = c.video ? "video call" : "voice call";
+  const Kind = c.video ? "Video call" : "Voice call";
+  const answered = c.status === "accept" || (c.status === "ended" && ANSWERED.includes(c.result ?? ""));
   if (c.status === "offer") return `${fromMe ? "Outgoing" : "Incoming"} ${kind}`;
-  if (c.status === "accept") return `${c.video ? "Video" : "Voice"} call · in progress`;
-  if (c.status === "reject") return `Declined ${kind}`;
-  if (duration != null) return `${c.video ? "Video" : "Voice"} call · ${talkTime(duration)}`;
+  if (answered) return c.duration ? `${Kind} · ${talkTime(c.duration)}` : `${Kind} · answered`;
+  if (c.status === "reject" || c.result === "rejected") return `Declined ${kind}`;
+  if (fromMe && c.result === "cancelled") return `Cancelled ${kind}`;
   return fromMe ? `Unanswered ${kind}` : `Missed ${kind}`;
 };
+const isMissed = (c: CallState, fromMe: boolean) => !fromMe && callText(c, fromMe).startsWith("Missed");
+
+const loadCall = (session: string, id: string) =>
+  db
+    .selectFrom("wa_messages")
+    .select(["chat_jid", "from_me", "timestamp", "raw"])
+    .where("session_id", "=", session)
+    .where("id", "=", id)
+    .where("type", "=", "call")
+    .executeTakeFirst();
+
+type CallRow = { id: string; remoteJid: string; chat: string; fromMe: boolean; ts: number };
+
+/** Writes the call's timeline row and keeps the chat's preview and unread count in step. */
+const saveCall = async (session: string, sock: WASocket, r: CallRow, prev: CallState | null, call: CallState, history: boolean) => {
+  const text = callText(call, r.fromMe);
+  const raw = stringify({ key: { remoteJid: r.remoteJid, id: r.id, fromMe: r.fromMe }, messageTimestamp: r.ts, call });
+  await db
+    .insertInto("wa_messages")
+    .values({
+      session_id: session,
+      chat_jid: r.chat,
+      id: r.id,
+      from_me: r.fromMe ? 1 : 0,
+      sender_jid: r.fromMe ? null : call.from,
+      sender_name: null,
+      type: "call",
+      text,
+      media_kind: null,
+      media_mime: null,
+      media_name: null,
+      status: null,
+      reactions: null,
+      edited: 0,
+      timestamp: r.ts,
+      raw,
+    })
+    .onConflict((oc) => oc.columns(["session_id", "chat_jid", "id"]).doUpdateSet({ text, raw }))
+    .execute();
+  const unread = history ? 0 : Number(isMissed(call, r.fromMe)) - Number(!!prev && isMissed(prev, r.fromMe));
+  await touchChat(session, sock, r.chat, { ts: r.ts, preview: text, fromMe: r.fromMe, unread: Math.max(unread, 0) });
+  if (unread < 0) {
+    // it looked missed (terminate came just before accept) but was answered: take back its unread
+    await db
+      .updateTable("wa_chats")
+      .set((eb) => ({ unread_count: eb("unread_count", "-", 1) }))
+      .where("session_id", "=", session)
+      .where("jid", "=", r.chat)
+      .where("unread_count", ">", 0)
+      .execute();
+  }
+  inboxEvents.emit("change", { session, chat: r.chat });
+};
+
+const callInfo = (r: CallRow, call: CallState, offline: boolean): CallInfo => ({
+  id: r.id,
+  chat: r.chat,
+  from: call.from,
+  from_me: r.fromMe,
+  is_video: call.video,
+  is_group: call.group,
+  status: call.status,
+  result: call.result,
+  duration: call.duration,
+  timestamp: r.ts,
+  offline,
+});
 
 /**
- * Keeps one inbox row per call (id = call id) that follows the call: incoming → in progress → "Voice call · 2:31"
- * or "Missed voice call". @returns what the `call` webhook sends (every status WhatsApp reports), null for noise.
+ * Live call stanzas: one inbox row per call (id = call id), incoming → answered / declined / missed.
+ * @returns what the `call` webhook sends (every status WhatsApp reports), null for noise.
  */
 export const persistCall = async (session: string, sock: WASocket, c: WACallEvent): Promise<CallInfo | null> => {
   if (!(c.status in CALL_RANK)) return null;
   const status = c.status as CallStatus;
-  const at = Math.floor(c.date.getTime() / 1000);
-  const row = await db
-    .selectFrom("wa_messages")
-    .select(["chat_jid", "from_me", "timestamp", "raw"])
-    .where("session_id", "=", session)
-    .where("id", "=", c.id)
-    .where("type", "=", "call")
-    .executeTakeFirst();
-
-  let chat: string, fromMe: boolean, ts: number, prev: CallState;
+  const row = await loadCall(session, c.id);
+  let r: CallRow, prev: CallState | null, call: CallState;
   if (row) {
-    [chat, fromMe, ts] = [row.chat_jid, Boolean(row.from_me), row.timestamp];
+    r = { id: c.id, remoteJid: c.chatId, chat: row.chat_jid, fromMe: Boolean(row.from_me), ts: row.timestamp };
     prev = (JSON.parse(row.raw) as { call: CallState }).call;
+    call = { ...prev, status };
   } else {
     // normally the offer; anything else means we missed the start (offline, or a status WhatsApp never sent)
     const from = await canonicalJid(sock, c.from, c.callerPn);
     const me = [sock.user?.id, sock.user?.lid].filter((j): j is string => !!j).map(jidNormalizedUser);
-    fromMe = me.includes(jidNormalizedUser(c.from));
-    chat = c.groupJid ? jidNormalizedUser(c.groupJid) : fromMe ? await canonicalJid(sock, c.chatId) : from;
-    ts = at;
-    prev = { status, from, video: Boolean(c.isVideo), group: Boolean(c.isGroup), answeredAt: null };
+    const fromMe = me.includes(jidNormalizedUser(c.from));
+    const chat = c.groupJid ? jidNormalizedUser(c.groupJid) : fromMe ? await canonicalJid(sock, c.chatId) : from;
+    r = { id: c.id, remoteJid: c.chatId, chat, fromMe, ts: Math.floor(c.date.getTime() / 1000) };
+    prev = null;
+    call = { status, from, video: Boolean(c.isVideo), group: Boolean(c.isGroup), result: null, duration: null };
   }
-  const answeredAt = prev.answeredAt ?? (status === "accept" ? at : null);
-  const duration = status === "terminate" && answeredAt != null ? Math.max(0, at - answeredAt) : null;
+  // repeats and less telling statuses (terminate after accept, anything after the call log) skip the timeline
+  if (!prev || CALL_RANK[status]! > CALL_RANK[prev.status]!) await saveCall(session, sock, r, prev, call, false);
+  return callInfo(r, { ...call, result: null, duration: null }, c.offline);
+};
 
-  // repeats and statuses after the call ended (terminate after reject) still go to webhooks, not to the timeline
-  if (!row || CALL_RANK[status]! > CALL_RANK[prev.status]!) {
-    const state: CallState = { ...prev, status, answeredAt };
-    const text = callText(state, fromMe, duration);
-    const raw = stringify({ key: { remoteJid: c.chatId, id: c.id, fromMe }, messageTimestamp: ts, call: state });
-    await db
-      .insertInto("wa_messages")
-      .values({
-        session_id: session,
-        chat_jid: chat,
-        id: c.id,
-        from_me: fromMe ? 1 : 0,
-        sender_jid: fromMe ? null : prev.from,
-        sender_name: null,
-        type: "call",
-        text,
-        media_kind: null,
-        media_mime: null,
-        media_name: null,
-        status: null,
-        reactions: null,
-        edited: 0,
-        timestamp: ts,
-        raw,
-      })
-      .onConflict((oc) => oc.columns(["session_id", "chat_jid", "id"]).doUpdateSet({ text, raw }))
-      .execute();
-    const missed = !fromMe && (status === "timeout" || (status === "terminate" && duration == null));
-    await touchChat(session, sock, chat, { ts, preview: text, fromMe, unread: missed ? 1 : 0 });
-    inboxEvents.emit("change", { session, chat });
+/**
+ * The phone's call log, synced after every call (also ones made from the phone, which send no call stanzas):
+ * the final word on a call, with its outcome and duration. @returns the `ended` webhook, null for repeats,
+ * calls still running and the initial sync (history only goes to the timeline).
+ */
+export const persistCallLog = async (session: string, sock: WASocket, { record: l, initial }: CallLogEvent): Promise<CallInfo | null> => {
+  const result = l.callResult != null ? (proto.CallLogRecord.CallResult[l.callResult]?.toLowerCase() ?? null) : null;
+  if (!l.callId || result === "ongoing" || result === "upcoming") return null;
+  const ts = Number(l.startTime?.toString() ?? 0);
+  if (initial && (env.HISTORY_SYNC_DAYS <= 0 || ts < Date.now() / 1000 - env.HISTORY_SYNC_DAYS * 86400)) return null;
+  const duration = ANSWERED.includes(result ?? "") ? Number(l.duration?.toString() ?? 0) : null;
+
+  const row = await loadCall(session, l.callId);
+  let r: CallRow, call: CallState;
+  const prev = row ? (JSON.parse(row.raw) as { call: CallState }).call : null;
+  if (prev?.status === "ended") return null; // synced again
+  if (row) {
+    r = { id: l.callId, remoteJid: row.chat_jid, chat: row.chat_jid, fromMe: Boolean(row.from_me), ts: row.timestamp };
+    call = { ...prev!, status: "ended", result, duration };
+  } else {
+    const fromMe = !l.isIncoming;
+    const peer = l.isIncoming ? l.callCreatorJid : l.participants?.[0]?.userJid;
+    if (!l.groupJid && !peer) return null;
+    const chat = l.groupJid ? jidNormalizedUser(l.groupJid) : await canonicalJid(sock, peer!);
+    const from = fromMe ? jidNormalizedUser(sock.user?.id ?? "") : await canonicalJid(sock, l.callCreatorJid ?? peer!);
+    r = { id: l.callId, remoteJid: chat, chat, fromMe, ts };
+    call = { status: "ended", from, video: Boolean(l.isVideo), group: Boolean(l.groupJid), result, duration };
   }
-
-  return {
-    id: c.id,
-    chat,
-    from: prev.from,
-    from_me: fromMe,
-    is_video: prev.video,
-    is_group: prev.group,
-    status,
-    timestamp: ts,
-    duration,
-    offline: c.offline,
-  };
+  await saveCall(session, sock, r, prev, call, initial);
+  return initial ? null : callInfo(r, call, false);
 };
 
 /** Baileys `getMessage`: lets it re-send / decrypt retries and polls from what we stored. */
