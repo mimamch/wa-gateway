@@ -101,18 +101,18 @@ Fields of a message:
 
 `status` in `message.status` is one of `server`, `delivered`, `read`, `played` (voice notes) or `error`.
 
-`status` in `call` follows the call as WhatsApp reports it to a linked device, several events with the same `id`:
+`status` in `call` follows the call, several events with the same `id`. An event is sent only when the call's state changes, so each step arrives once:
 
 | `status` | |
 | --- | --- |
 | `offer` | A call comes in. |
-| `accept` | It was answered on the phone (or another device). Arrives together with `terminate`, in either order. |
+| `accept` | It was answered on the phone (or another device). |
 | `reject` | It was declined. |
 | `timeout` | Nobody answered. |
-| `terminate` | It stopped ringing on this device: answered elsewhere, declined, or the caller hung up. Not the end of the conversation. |
+| `terminate` | The caller hung up before anyone answered. |
 | `ended` | The phone's call log, sent after the call is over. Final: `result` is WhatsApp's outcome (`connected`, `missed`, `rejected`, `cancelled`, …) and `duration` the seconds talked (answered calls only). Calls made from the phone only send this one. |
 
-`result` and `duration` are `null` on every status but `ended`. `timestamp` is when the call started. Events that arrive after a restart or reconnect are sent too (with `offline: true`), so a status can come twice. The gateway can't answer calls or hear them.
+`result` and `duration` are `null` on every status but `ended`. `timestamp` is when the call started. Events that arrive after a restart or reconnect are sent too (with `offline: true`). An incoming call answered on the phone ends at `accept`: WhatsApp doesn't tell linked devices when the conversation ends, so only calls made from the phone get an `ended` with a `duration`. The gateway can't answer calls or hear them.
 
 ## Verifying requests
 

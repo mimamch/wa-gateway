@@ -376,7 +376,7 @@ type CallState = { status: CallStatus; from: string; video: boolean; group: bool
 export type CallLogEvent = { record: proto.ICallLogRecord; initial: boolean };
 
 // Live call stanzas only tell a linked device how the ringing ended (answering on the phone sends accept +
-// terminate together, in either order) and nothing when the talk ends; calls made from the phone send none.
+// terminate reason=accepted_elsewhere together) and nothing when the talk ends; calls made from the phone send none.
 // The phone's call log arrives after the call and is final: offer < missed < answered < declined < ended.
 const CALL_RANK: Record<string, number> = { offer: 0, timeout: 1, terminate: 1, accept: 2, reject: 3, ended: 4 };
 const ANSWERED = ["connected", "acceptedelsewhere"];
@@ -463,11 +463,15 @@ const callInfo = (r: CallRow, call: CallState, offline: boolean): CallInfo => ({
 
 /**
  * Live call stanzas: one inbox row per call (id = call id), incoming → answered / declined / missed.
- * @returns what the `call` webhook sends (every status WhatsApp reports), null for noise.
+ * @returns the `call` webhook when the call's state changed; null for noise, repeats and redundant stanzas.
  */
 export const persistCall = async (session: string, sock: WASocket, c: WACallEvent): Promise<CallInfo | null> => {
   if (!(c.status in CALL_RANK)) return null;
   const status = c.status as CallStatus;
+  // answered/declined on the phone also ends the ringing here (terminate reason=accepted_elsewhere, …); the
+  // accept/reject that comes with it says what happened, so only a plain terminate (caller hung up) counts
+  const reason = (c as WACallEvent & { reason?: string }).reason; // added by our Baileys patch
+  if (status === "terminate" && reason?.endsWith("_elsewhere")) return null;
   const row = await loadCall(session, c.id);
   let r: CallRow, prev: CallState | null, call: CallState;
   if (row) {
@@ -484,8 +488,9 @@ export const persistCall = async (session: string, sock: WASocket, c: WACallEven
     prev = null;
     call = { status, from, video: Boolean(c.isVideo), group: Boolean(c.isGroup), result: null, duration: null };
   }
-  // repeats and less telling statuses (terminate after accept, anything after the call log) skip the timeline
-  if (!prev || CALL_RANK[status]! > CALL_RANK[prev.status]!) await saveCall(session, sock, r, prev, call, false);
+  // repeats and less telling statuses (terminate after reject, anything after the call log) change nothing
+  if (prev && CALL_RANK[status]! <= CALL_RANK[prev.status]!) return null;
+  await saveCall(session, sock, r, prev, call, false);
   return callInfo(r, { ...call, result: null, duration: null }, c.offline);
 };
 

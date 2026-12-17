@@ -1,3 +1,16 @@
+diff --git a/lib/Socket/messages-recv.js b/lib/Socket/messages-recv.js
+index f2003ac00ef223468c432a1bbe0a0eb02c1453b2..e79324e01f46414ec4cca4fdf3cba3d4d6352065 100644
+--- a/lib/Socket/messages-recv.js
++++ b/lib/Socket/messages-recv.js
+@@ -1453,6 +1453,8 @@ export const makeMessagesRecvSocket = (config) => {
+                 chatId: attrs.from,
+                 from,
+                 callerPn: infoChild.attrs['caller_pn'],
++                // wa-gateway: why it stopped ringing here, e.g. accepted_elsewhere
++                reason: infoChild.attrs.reason,
+                 id: callId,
+                 date: new Date(+attrs.t * 1000),
+                 offline: !!attrs.offline,
 diff --git a/lib/Utils/chat-utils.js b/lib/Utils/chat-utils.js
 index c30265d36671bacd25a8c456cafedcd9fc2fdd9a..140f59899fe4eb34ebb5af9dd53ebaa8df732c3e 100644
 --- a/lib/Utils/chat-utils.js

@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 patchedDependencies:
-  baileys@7.0.0-rc14: 79afc64e7725c56fc4c3a4ac9dfffc23fb7f423e6c0c685125141e1762717b73
+  baileys@7.0.0-rc14: 36e2c9977340a868f9f2f274069b799239a22b4a0e1a108c345b3270cc4a136e
 
 importers:
 
@@ -24,7 +24,7 @@ importers:
         version: 1.0.20
       baileys:
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=79afc64e7725c56fc4c3a4ac9dfffc23fb7f423e6c0c685125141e1762717b73)(sharp@0.35.6(@types/node@24.19.4))
+        version: 7.0.0-rc14(patch_hash=36e2c9977340a868f9f2f274069b799239a22b4a0e1a108c345b3270cc4a136e)(sharp@0.35.6(@types/node@24.19.4))
       better-sqlite3:
         specifier: ^13.2.0
         version: 13.2.0
@@ -5601,7 +5601,7 @@ snapshots:
 
   aws4fetch@1.0.20: {}
 
-  baileys@7.0.0-rc14(patch_hash=79afc64e7725c56fc4c3a4ac9dfffc23fb7f423e6c0c685125141e1762717b73)(sharp@0.35.6(@types/node@24.19.4)):
+  baileys@7.0.0-rc14(patch_hash=36e2c9977340a868f9f2f274069b799239a22b4a0e1a108c345b3270cc4a136e)(sharp@0.35.6(@types/node@24.19.4)):
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4
