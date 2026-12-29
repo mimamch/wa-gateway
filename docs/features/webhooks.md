@@ -21,6 +21,7 @@ Each webhook gets its own **signing secret** (`whsec_…`) to verify requests. U
 | `message.received` | A message arrives. Photos, videos, audio and documents are downloaded first and linked in `media`. |
 | `message.sent` | A message is sent, from the API, the inbox or the phone itself. |
 | `message.status` | A message you sent is delivered, read or played. |
+| `call` | A call comes in, is answered, declined, missed or ends. Calls also show up in the inbox timeline. |
 | `session.status` | A session is connecting, connected or disconnected. |
 
 ## Payload
@@ -64,6 +65,22 @@ Every request has the same envelope:
 }
 ```
 
+```json [call]
+{
+  "id": "A1B2C3D4E5F6",
+  "chat": "6281234567890@s.whatsapp.net",
+  "from": "6281234567890@s.whatsapp.net",
+  "from_me": false,
+  "is_video": false,
+  "is_group": false,
+  "status": "ended",
+  "result": "connected",
+  "duration": 151,
+  "timestamp": 1764584460,
+  "offline": false
+}
+```
+
 ```json [session.status]
 { "status": "connected" }
 ```
@@ -83,6 +100,19 @@ Fields of a message:
 | `timestamp` | Unix seconds. |
 
 `status` in `message.status` is one of `server`, `delivered`, `read`, `played` (voice notes) or `error`.
+
+`status` in `call` follows the call, several events with the same `id`. An event is sent only when the call's state changes, so each step arrives once:
+
+| `status` | |
+| --- | --- |
+| `offer` | A call comes in. |
+| `accept` | It was answered on the phone (or another device). |
+| `reject` | It was declined. |
+| `timeout` | Nobody answered. |
+| `terminate` | The caller hung up before anyone answered. |
+| `ended` | The phone's call log, sent after the call is over. Final: `result` is WhatsApp's outcome (`connected`, `missed`, `rejected`, `cancelled`, …) and `duration` the seconds talked (answered calls only). Calls made from the phone only send this one. |
+
+`result` and `duration` are `null` on every status but `ended`. `timestamp` is when the call started. Events that arrive after a restart or reconnect are sent too (with `offline: true`). An incoming call answered on the phone ends at `accept`: WhatsApp doesn't tell linked devices when the conversation ends, so only calls made from the phone get an `ended` with a `duration`. The gateway can't answer calls or hear them.
 
 ## Verifying requests
 

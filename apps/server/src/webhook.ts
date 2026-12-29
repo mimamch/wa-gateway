@@ -7,7 +7,7 @@ import { saveIncomingMedia, type MediaFiles } from "./whatsapp/media.ts";
 import { messageText, messageType } from "./whatsapp/message-info.ts";
 import { waEvents } from "./whatsapp/manager.ts";
 
-export const WEBHOOK_EVENTS = ["message.received", "message.sent", "message.status", "session.status"] as const;
+export const WEBHOOK_EVENTS = ["message.received", "message.sent", "message.status", "call", "session.status"] as const;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number] | "webhook.test";
 
 // ponytail: fixed retry schedule; make configurable if someone needs longer outages covered (~43 min total now)
@@ -238,6 +238,12 @@ export const registerWebhooks = () => {
     observe(session, "message.status", data);
     const hooks = await hooksFor(session, "message.status");
     await enqueue(hooks.map((h) => h.id), "message.status", session, data);
+  }));
+
+  waEvents.on("call", safe(async (session, call) => {
+    observe(session, "call", call);
+    const hooks = await hooksFor(session, "call");
+    await enqueue(hooks.map((h) => h.id), "call", session, call);
   }));
 
   setInterval(() => void deliverDue(), 5_000).unref();

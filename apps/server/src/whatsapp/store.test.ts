@@ -218,3 +218,112 @@ test("presence updates are forwarded under the phone-number chat", async () => {
   inboxEvents.off("presence", on);
   assert.deepEqual(got, [{ session: S, chat: PN, from: PN, state: "composing" }]);
 });
+
+test("calls become one timeline row that follows the call", async () => {
+  const { persistCall } = await import("./store.ts");
+  const S3 = "calls";
+  const at = (s: number) => new Date((now + s) * 1000);
+  const call = (id: string, status: string, s: number, over: Record<string, unknown> = {}) =>
+    persistCall(S3, sock, { id, chatId: "111@lid", from: "111@lid", status, date: at(s), offline: false, ...over } as never);
+  const row = (id: string) =>
+    db.selectFrom("wa_messages").selectAll().where("session_id", "=", S3).where("id", "=", id).executeTakeFirstOrThrow();
+  const unread = async () =>
+    (await db.selectFrom("wa_chats").select("unread_count").where("session_id", "=", S3).where("jid", "=", PN).executeTakeFirstOrThrow())
+      .unread_count;
+
+  // answered on the phone: accept + terminate arrive together, the end of the talk never does
+  const offer = await call("c1", "offer", 0);
+  assert.deepEqual([offer?.status, offer?.chat, offer?.timestamp], ["offer", PN, now]);
+  assert.equal((await row("c1")).text, "Incoming voice call");
+  assert.equal(await call("c1", "ringing", 1), null, "noise ignored");
+  await call("c1", "accept", 8);
+  assert.equal(await call("c1", "terminate", 8), null, "says nothing new: no webhook");
+  const answered = await row("c1");
+  assert.deepEqual([answered.type, answered.text, answered.chat_jid, answered.timestamp], ["call", "Voice call · answered", PN, now]);
+  assert.equal(await unread(), 0);
+
+  // terminate first, marked as answered elsewhere: skipped, accept tells the story
+  await call("c7", "offer", 50);
+  assert.equal(await call("c7", "terminate", 58, { reason: "accepted_elsewhere" }), null);
+  assert.deepEqual([(await row("c7")).text, await unread()], ["Incoming voice call", 0]);
+  assert.equal((await call("c7", "accept", 58))?.status, "accept");
+  assert.equal((await row("c7")).text, "Voice call · answered");
+
+  // same without a reason: briefly "missed", then answered, and its unread is taken back
+  await call("c2", "offer", 100);
+  await call("c2", "terminate", 108);
+  assert.deepEqual([(await row("c2")).text, await unread()], ["Missed voice call", 1]);
+  await call("c2", "accept", 108);
+  assert.deepEqual([(await row("c2")).text, await unread()], ["Voice call · answered", 0]);
+
+  // missed video call: counts as unread, chat preview follows
+  await call("c3", "offer", 200, { isVideo: true });
+  await call("c3", "timeout", 230);
+  const c = await db.selectFrom("wa_chats").selectAll().where("session_id", "=", S3).where("jid", "=", PN).executeTakeFirstOrThrow();
+  assert.deepEqual([c.unread_count, c.last_message], [1, "Missed video call"]);
+
+  // declined, terminate before or after: stays "Declined"
+  await call("c4", "offer", 300);
+  assert.equal((await call("c4", "reject", 302))?.status, "reject");
+  assert.equal(await call("c4", "terminate", 302), null, "no duplicate webhook");
+  assert.equal((await row("c4")).text, "Declined voice call");
+  await call("c5", "offer", 400);
+  await call("c5", "terminate", 402);
+  await call("c5", "reject", 402);
+  assert.equal((await row("c5")).text, "Declined voice call");
+
+  // never saw the offer: still reported, and still lands in the timeline
+  assert.equal((await call("c6", "terminate", 500))?.chat, PN);
+  assert.equal((await row("c6")).text, "Missed voice call");
+});
+
+test("the phone's call log finishes calls with their outcome and duration", async () => {
+  const { persistCall, persistCallLog } = await import("./store.ts");
+  const { proto } = await import("baileys");
+  const R = proto.CallLogRecord.CallResult;
+  const S4 = "call-log";
+  const log = (callId: string, over: Record<string, unknown> = {}, initial = false) =>
+    persistCallLog(S4, sock, {
+      record: { callId, callResult: R.CONNECTED, duration: 10, startTime: now, isIncoming: true, callCreatorJid: "111@lid", ...over },
+      initial,
+    } as never);
+  const row = (id: string) =>
+    db.selectFrom("wa_messages").selectAll().where("session_id", "=", S4).where("id", "=", id).executeTakeFirst();
+  const unread = async () =>
+    (await db.selectFrom("wa_chats").select("unread_count").where("session_id", "=", S4).where("jid", "=", PN).executeTakeFirstOrThrow())
+      .unread_count;
+
+  // incoming, answered on the phone: the live stanzas say "answered", the log adds the duration
+  const live = (status: string) =>
+    persistCall(S4, sock, { id: "in1", chatId: "111@lid", from: "111@lid", status, date: new Date(now * 1000), offline: false } as never);
+  await live("offer");
+  await live("terminate");
+  await live("accept");
+  const ended = await log("in1", { duration: 151 });
+  assert.deepEqual([ended?.status, ended?.result, ended?.duration, ended?.chat], ["ended", "connected", 151, PN]);
+  assert.equal((await row("in1"))?.text, "Voice call · 2:31");
+  assert.equal(await unread(), 0);
+  assert.equal(await log("in1"), null, "synced again");
+  assert.equal(await live("terminate"), null, "late stanzas don't undo the log");
+  assert.equal((await row("in1"))?.text, "Voice call · 2:31");
+
+  // made from the phone: no stanzas at all, only the log
+  const out = await log("out1", { isIncoming: false, callCreatorJid: "999@lid", participants: [{ userJid: "111@lid" }], isVideo: true });
+  assert.deepEqual([out?.from_me, out?.chat, out?.is_video, out?.duration], [true, PN, true, 10]);
+  assert.equal((await row("out1"))?.text, "Video call · 0:10");
+  await log("out2", { isIncoming: false, participants: [{ userJid: "111@lid" }], callResult: R.CANCELLED });
+  assert.equal((await row("out2"))?.text, "Cancelled voice call");
+
+  // missed, only known from the log: counts as unread, no duration
+  const missed = await log("in2", { callResult: R.MISSED });
+  assert.deepEqual([missed?.result, missed?.duration, (await row("in2"))?.text, await unread()], ["missed", null, "Missed voice call", 1]);
+
+  // still running, or the initial sync: no webhook (history lands in the timeline when recent enough)
+  assert.equal(await log("on1", { callResult: R.ONGOING }), null);
+  assert.equal(await row("on1"), undefined);
+  assert.equal(await log("old1", { startTime: now - 400 * 86400 }, true), null);
+  assert.equal(await row("old1"), undefined);
+  assert.equal(await log("hist1", { callResult: R.MISSED }, true), null);
+  assert.deepEqual([(await row("hist1"))?.text, await unread()], ["Missed voice call", 1], "history doesn't add unread");
+});
+

@@ -621,6 +621,7 @@ export const inboxRest = new Hono<AuthEnv>()
         .where("session_id", "=", session)
         .where("chat_jid", "=", jid)
         .where("from_me", "=", 0)
+        .where("type", "!=", "call") // not messages: nothing to mark read
         .orderBy("timestamp", "desc")
         .limit(20)
         .execute();
