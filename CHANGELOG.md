@@ -1,5 +1,16 @@
 # Changelog
 
+## [5.4.0](https://github.com/mimamch/wa-gateway/compare/v5.3.0...v5.4.0) (2026-12-29)
+
+
+### Features
+
+* add support for call events and update related documentation ([7d6b5a3](https://github.com/mimamch/wa-gateway/commit/7d6b5a3e718690a25e3da62767e422a47619381b))
+* **card:** add margin-top to CardFooter for improved layout ([1b0e9bf](https://github.com/mimamch/wa-gateway/commit/1b0e9bf0a72fed3e2ae36f2d1f36011ffed20ce8))
+* enhance call handling with detailed statuses and results in webhooks and documentation ([ba27b2c](https://github.com/mimamch/wa-gateway/commit/ba27b2c215edf72ad03a1279d212c50bf78600fb))
+* improve call handling and documentation for call statuses and webhook events ([f9f6a16](https://github.com/mimamch/wa-gateway/commit/f9f6a16ab3c4e476b69bec2775574d88b8b82497))
+* **inbox:** implement auto-scrolling for loaded content in conversation ([9fb5fe5](https://github.com/mimamch/wa-gateway/commit/9fb5fe5669f36653b043df329885902cf3a2ebb1))
+
 ## [5.3.0](https://github.com/mimamch/wa-gateway/compare/v5.2.0...v5.3.0) (2026-12-02)
 
 
